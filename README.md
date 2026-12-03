@@ -11,6 +11,24 @@ and get a scored Markdown + JSON report with accuracy, latency, tokens and cost.
 tasks/*.yaml + configs/*.yaml  ->  llm-eval run  ->  runs/<id>/report.md + summary.json
 ```
 
+## A first real result
+
+Four small open-weight models, served by Ollama on a CPU-only GitHub Actions runner, extracted
+medication orders from 47 synthetic clinical notes (10 in Vietnamese). Adding three worked
+examples to the prompt changed more than switching between models did:
+
+| Model | Baseline prompt | + 3 worked examples |
+|---|--:|--:|
+| `phi4-mini` | 76.6% | 78.7% |
+| `qwen2.5:3b` | 72.3% | 74.5% |
+| `gemma3:4b` | 31.9% | 74.5% |
+| `llama3.2:3b` | 21.3% | 74.5% |
+
+The weak baselines were mostly format errors (`"daily"` instead of `"once daily"`, the route
+inside the dose), not wrong drugs. Outputs were byte-identical across two runs. Vietnamese notes
+remain the hardest slice. Method, per-tag breakdown, caveats and raw rows:
+[`results/2026-12-03-open-models-cpu`](results/2026-12-03-open-models-cpu/).
+
 ## Why eval-driven development
 
 Prompts, model choices and decoding settings are code: they change behaviour, they regress
@@ -40,7 +58,7 @@ services to run.
 - **Matrix runs**: models x prompt variants x tasks x cases, run concurrently.
 - **Response cache** on disk, keyed by provider, model, output-affecting params and prompt:
   re-runs are free; `--no-cache` to bypass.
-- **Reports**: leaderboard, per-task breakdown, refusal / fallback flags, failures with diffs,
+- **Reports**: leaderboard, per-task and per-tag breakdowns, refusal / fallback flags, failures with diffs,
   p50 / p95 latency, token counts and cost from an editable price table.
 - **Validation up front**: pydantic v2 schemas with readable errors (`llm-eval validate`), so a
   typo or an unsupported parameter fails before any API call.
@@ -75,6 +93,13 @@ uv run llm-eval run configs/ollama.yaml
 ```
 
 Any OpenAI-compatible server works: point `base_url` at it (with or without `/v1`).
+
+### In GitHub Actions, with no API key
+
+The [`Eval (open models on the runner)`](.github/workflows/eval.yml) workflow starts Ollama as a
+service container, pulls the models named in a config, runs the eval on the CPU runner and
+uploads the run directory as an artifact. Start it from the Actions tab or with
+`gh workflow run eval.yml -f config=configs/ci-open-models.yaml`.
 
 ### Other commands
 
@@ -187,7 +212,7 @@ scorer:
 | Provider | Talks to | Notable params |
 |---|---|---|
 | `anthropic` | Claude via the official `anthropic` SDK | `effort` (`low`/`medium`/`high`/`xhigh`/`max`, default `medium`), `max_tokens` (16000), `fallbacks` (`default`/`off`), `timeout_s`, `max_retries` |
-| `openai_compatible` | `POST {base_url}/v1/chat/completions` with `httpx` | `base_url`, `temperature`, `top_p`, `max_tokens`, `seed`, `api_key_env`, `extra_body`, `max_retries` |
+| `openai_compatible` | `POST {base_url}/v1/chat/completions` with `httpx` | `base_url`, `temperature`, `top_p`, `max_tokens`, `seed`, `api_key_env`, `extra_body`, `max_retries`, `max_retry_wait_s` (caps a server's `Retry-After`) |
 | `fake` | Nothing: deterministic simulation for tests and demos | `accuracy`, `latency_ms`, `refusal_rate`, `fallback_rate`, `seed` |
 
 Current Claude models reject `temperature`, `top_p` and `top_k`, and thinking is always on for
@@ -203,9 +228,9 @@ are illustrative and identical on every machine):
 
 | # | Model | Pass rate | Mean score | p50 latency | p95 latency | Tokens in / out | Est. cost | Flags |
 |--:|---|--:|--:|--:|--:|--:|--:|---|
-| 1 | `fake-large` | 94.7% (18/19) | 0.987 | 1.66 s | 3.61 s | 3,184 / 382 | $0.0204 | 1 fallback |
-| 2 | `fake-medium` | 89.5% (17/19) | 0.934 | 0.67 s | 0.76 s | 3,184 / 376 | $0.0051 | - |
-| 3 | `fake-small` | 52.6% (10/19) | 0.763 | 0.18 s | 0.38 s | 3,184 / 374 | $0.0005 | 1 refusal |
+| 1 | `fake-large` | 100.0% (56/56) | 1.000 | 1.61 s | 3.61 s | 18,637 / 1,485 | $0.1042 | 4 fallbacks |
+| 2 | `fake-medium` | 92.9% (52/56) | 0.969 | 0.72 s | 1.57 s | 18,637 / 1,481 | $0.0260 | - |
+| 3 | `fake-small` | 57.1% (32/56) | 0.839 | 0.18 s | 0.42 s | 18,637 / 1,471 | $0.0026 | 2 refusals |
 
 <details>
 <summary>Report excerpt (raw <code>report.md</code>)</summary>
@@ -215,19 +240,19 @@ are illustrative and identical on every machine):
 
 > Offline demo with three simulated models (fake provider, no API key needed).
 
-- **Run:** `20261203-031158-demo` (2026-12-03T03:11:58+00:00, llm-eval-lab 0.1.0)
-- **Scope:** 3 models x 1 prompt variant x 2 tasks (19 cases) = 57 evaluations
-- **Cache:** 0 of 57 responses served from cache
-- **Est. cost:** $0.0259 at list prices (new spend this run: $0.0259)
-- **Flags:** 1 refusal, 1 fallback-served answer, 0 errors
+- **Run:** `20261203-111955-demo` (2026-12-03T11:19:55+00:00, llm-eval-lab 0.2.0)
+- **Scope:** 3 models x 1 prompt variant x 2 tasks (56 cases) = 168 evaluations
+- **Cache:** 0 of 168 responses served from cache
+- **Est. cost:** $0.1329 at list prices (new spend this run: $0.1329)
+- **Flags:** 2 refusals, 4 fallback-served answers, 0 errors
 
 ## Leaderboard
 
 | # | Model | Pass rate | Mean score | p50 latency | p95 latency | Tokens in / out | Est. cost | Flags |
 |--:|---|--:|--:|--:|--:|--:|--:|---|
-| 1 | `fake-large` | 94.7% (18/19) | 0.987 | 1.66 s | 3.61 s | 3,184 / 382 | $0.0204 | 1 fallback |
-| 2 | `fake-medium` | 89.5% (17/19) | 0.934 | 0.67 s | 0.76 s | 3,184 / 376 | $0.0051 | - |
-| 3 | `fake-small` | 52.6% (10/19) | 0.763 | 0.18 s | 0.38 s | 3,184 / 374 | $0.0005 | 1 refusal |
+| 1 | `fake-large` | 100.0% (56/56) | 1.000 | 1.61 s | 3.61 s | 18,637 / 1,485 | $0.1042 | 4 fallbacks |
+| 2 | `fake-medium` | 92.9% (52/56) | 0.969 | 0.72 s | 1.57 s | 18,637 / 1,481 | $0.0260 | - |
+| 3 | `fake-small` | 57.1% (32/56) | 0.839 | 0.18 s | 0.42 s | 18,637 / 1,471 | $0.0026 | 2 refusals |
 
 Ranked by pass rate, then mean score, then cost. Latency percentiles exclude errored calls; cached rows report the latency of the original call.
 
@@ -237,9 +262,42 @@ Pass rate (mean score) per task.
 
 | Model | clinical-extraction-synthetic | reasoning-mini |
 |---|--:|--:|
-| `fake-large` | 90.0% (0.97) | 100.0% (1.00) |
-| `fake-medium` | 90.0% (0.97) | 88.9% (0.89) |
-| `fake-small` | 40.0% (0.85) | 66.7% (0.67) |
+| `fake-large` | 100.0% (1.00) | 100.0% (1.00) |
+| `fake-medium` | 93.6% (0.98) | 88.9% (0.89) |
+| `fake-small` | 55.3% (0.87) | 66.7% (0.67) |
+
+## Per-tag breakdown
+
+Pass rate on the cases carrying each tag (a case can carry several tags).
+
+| Tag | Cases | `fake-large` | `fake-medium` | `fake-small` |
+|---|--:|--:|--:|--:|
+| `synthetic` | 47 | 100.0% | 93.6% | 55.3% |
+| `distractor` | 10 | 100.0% | 90.0% | 50.0% |
+| `vietnamese` | 10 | 100.0% | 100.0% | 60.0% |
+| `abbreviations` | 9 | 100.0% | 100.0% | 55.6% |
+| `inpatient` | 8 | 100.0% | 100.0% | 62.5% |
+| `prn` | 6 | 100.0% | 100.0% | 50.0% |
+| `logic` | 5 | 100.0% | 100.0% | 60.0% |
+| `arithmetic` | 4 | 100.0% | 75.0% | 75.0% |
+| `brand-name` | 3 | 100.0% | 100.0% | 66.7% |
+| `dose-change` | 3 | 100.0% | 100.0% | 33.3% |
+| `weekly` | 3 | 100.0% | 66.7% | 33.3% |
+| `biologic` | 2 | 100.0% | 100.0% | 50.0% |
+| `insulin` | 2 | 100.0% | 100.0% | 50.0% |
+| `intramuscular` | 2 | 100.0% | 100.0% | 100.0% |
+| `word-problem` | 2 | 100.0% | 100.0% | 100.0% |
+| `calendar` | 1 | 100.0% | 100.0% | 100.0% |
+| `formatting` | 1 | 100.0% | 100.0% | 0.0% |
+| `inhaled` | 1 | 100.0% | 100.0% | 100.0% |
+| `ordering` | 1 | 100.0% | 100.0% | 0.0% |
+| `percent` | 1 | 100.0% | 0.0% | 100.0% |
+| `sequence` | 1 | 100.0% | 100.0% | 100.0% |
+| `single-dose` | 1 | 100.0% | 100.0% | 100.0% |
+| `syllogism` | 1 | 100.0% | 100.0% | 100.0% |
+| `titration` | 1 | 100.0% | 0.0% | 0.0% |
+| `trick` | 1 | 100.0% | 100.0% | 0.0% |
+| `units` | 1 | 100.0% | 0.0% | 0.0% |
 
 ## Refusals and fallbacks
 
@@ -247,29 +305,33 @@ Refusals are recorded as failures and never scored as text. Fallback rows were a
 
 | Model | Task | Case | Event | Served by | Category / score |
 |---|---|---|---|---|---|
+| `fake-large` | clinical-extraction-synthetic | note-12 | fallback | `fake-large-fallback` | score 1.00 |
+| `fake-large` | clinical-extraction-synthetic | note-33 | fallback | `fake-large-fallback` | score 1.00 |
+| `fake-large` | clinical-extraction-synthetic | vi-10 | fallback | `fake-large-fallback` | score 1.00 |
 | `fake-large` | reasoning-mini | logic-05 | fallback | `fake-large-fallback` | score 1.00 |
+| `fake-small` | clinical-extraction-synthetic | note-11 | refusal | `fake-small` | simulated |
 | `fake-small` | reasoning-mini | logic-03 | refusal | `fake-small` | simulated |
 
 ## Failures
 
-Showing 11 of 11 failed evaluations, grouped by case. Full rows are in `results.jsonl`.
+Showing 20 of 26 failed evaluations, grouped by case. Full rows are in `results.jsonl`.
 
 <!-- ... other failures omitted ... -->
 
-### `fake-large` / clinical-extraction-synthetic / note-06 (score 0.75)
+### `fake-small` / clinical-extraction-synthetic / note-03 (score 0.75)
 
-**Why:** frequency: expected 'at bedtime', got 'qHS'
+**Why:** medication: expected 'ceftriaxone', got 'unknown'
 
 ```diff
 --- expected
 +++ actual
 @@ -1,6 +1,6 @@
  {
-   "dose": "40 mg",
--  "frequency": "at bedtime",
-+  "frequency": "qHS",
-   "medication": "atorvastatin",
-   "route": "oral"
+   "dose": "1 g",
+   "frequency": "every 24 hours",
+-  "medication": "ceftriaxone",
++  "medication": "unknown",
+   "route": "intravenous"
  }
 ```
 ````

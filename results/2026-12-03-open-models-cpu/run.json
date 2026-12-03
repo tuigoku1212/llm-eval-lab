@@ -1,0 +1,137 @@
+{
+  "run_id": "20261203-105001-open-models-cpu",
+  "name": "open-models-cpu",
+  "description": "Four small open-weight models (3-4B parameters, Ollama default quantization), CPU only, on the synthetic medication-extraction task, with and without three worked examples in the system prompt. temperature 0, fixed seed, one request at a time so latencies are not inflated by queueing.\n",
+  "created_at": "2026-12-03T11:17:53+00:00",
+  "llm_eval_version": "0.2.0",
+  "config_path": "configs/ci-open-models.yaml",
+  "models": [
+    {
+      "label": "llama3.2:3b",
+      "provider": "openai_compatible",
+      "model": "llama3.2:3b",
+      "params": {
+        "base_url": "http://localhost:11434",
+        "api_key_env": null,
+        "temperature": 0.0,
+        "top_p": null,
+        "max_tokens": 200,
+        "seed": 7,
+        "extra_body": {},
+        "timeout_s": 300.0,
+        "max_retries": 2,
+        "retry_backoff_s": 1.0,
+        "max_retry_wait_s": 60.0
+      }
+    },
+    {
+      "label": "qwen2.5:3b",
+      "provider": "openai_compatible",
+      "model": "qwen2.5:3b",
+      "params": {
+        "base_url": "http://localhost:11434",
+        "api_key_env": null,
+        "temperature": 0.0,
+        "top_p": null,
+        "max_tokens": 200,
+        "seed": 7,
+        "extra_body": {},
+        "timeout_s": 300.0,
+        "max_retries": 2,
+        "retry_backoff_s": 1.0,
+        "max_retry_wait_s": 60.0
+      }
+    },
+    {
+      "label": "gemma3:4b",
+      "provider": "openai_compatible",
+      "model": "gemma3:4b",
+      "params": {
+        "base_url": "http://localhost:11434",
+        "api_key_env": null,
+        "temperature": 0.0,
+        "top_p": null,
+        "max_tokens": 200,
+        "seed": 7,
+        "extra_body": {},
+        "timeout_s": 300.0,
+        "max_retries": 2,
+        "retry_backoff_s": 1.0,
+        "max_retry_wait_s": 60.0
+      }
+    },
+    {
+      "label": "phi4-mini",
+      "provider": "openai_compatible",
+      "model": "phi4-mini",
+      "params": {
+        "base_url": "http://localhost:11434",
+        "api_key_env": null,
+        "temperature": 0.0,
+        "top_p": null,
+        "max_tokens": 200,
+        "seed": 7,
+        "extra_body": {},
+        "timeout_s": 300.0,
+        "max_retries": 2,
+        "retry_backoff_s": 1.0,
+        "max_retry_wait_s": 60.0
+      }
+    }
+  ],
+  "prompts": [
+    {
+      "name": "baseline",
+      "system": null,
+      "system_append": null,
+      "template": null
+    },
+    {
+      "name": "worked-examples",
+      "system": null,
+      "system_append": "Worked examples (none of these notes is in the evaluation set):\n\nNote: [SYNTHETIC NOTE] Continue home tamsulosin. Start clopidogrel 75 mg PO daily after\nstent placement.\nAnswer: {\"medication\": \"clopidogrel\", \"dose\": \"75 mg\", \"route\": \"oral\", \"frequency\": \"once daily\"}\n\nNote: [SYNTHETIC NOTE] Post-op pain. Give hydromorphone 0.5 mg IV q3h PRN pain.\nAnswer: {\"medication\": \"hydromorphone\", \"dose\": \"0.5 mg\", \"route\": \"intravenous\", \"frequency\": \"every 3 hours as needed\"}\n\nNote: [GHI CHÚ GIẢ LẬP] Viêm xoang. Bắt đầu cefuroxim 500 mg uống ngày 2 lần.\nAnswer: {\"medication\": \"cefuroxime\", \"dose\": \"500 mg\", \"route\": \"oral\", \"frequency\": \"twice daily\"}\n",
+      "template": null
+    }
+  ],
+  "tasks": [
+    {
+      "name": "clinical-extraction-synthetic",
+      "description": "Extract the new or changed medication order (medication, dose, route, frequency) from short SYNTHETIC clinical notes (English and Vietnamese) as JSON. Tests abbreviation expansion (PO, BID, q8h, PRN), brand-to-generic mapping, units kept as written, and ignoring medications that are only mentioned as context.\n",
+      "cases": 47,
+      "path": "/home/runner/work/llm-eval-lab/llm-eval-lab/tasks/clinical-extraction-synthetic.yaml"
+    }
+  ],
+  "pricing": {
+    "claude-haiku-5-5": {
+      "input": 0.1,
+      "output": 0.5
+    },
+    "claude-opus-5-5": {
+      "input": 4.0,
+      "output": 20.0
+    },
+    "claude-sonnet-5-5": {
+      "input": 2.0,
+      "output": 10.0
+    },
+    "gemma3:4b": {
+      "input": 0.0,
+      "output": 0.0
+    },
+    "llama3.2:3b": {
+      "input": 0.0,
+      "output": 0.0
+    },
+    "phi4-mini": {
+      "input": 0.0,
+      "output": 0.0
+    },
+    "qwen2.5:3b": {
+      "input": 0.0,
+      "output": 0.0
+    }
+  },
+  "use_cache": true,
+  "concurrency": 1,
+  "duration_s": 1671.659
+}

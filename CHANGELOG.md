@@ -6,6 +6,26 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-03
+
+### Added
+
+- First published result: four small open-weight models on a CPU-only Actions runner, with and
+  without worked examples (`results/2026-12-03-open-models-cpu/`).
+- `Eval (open models on the runner)` workflow: Ollama as a service container, models pulled
+  from the run config, run directory uploaded as an artifact. No API key or secret needed.
+- `configs/ci-open-models.yaml` with a `worked-examples` prompt variant.
+- Per-tag breakdown in `report.md` and `summary.json` (`per_tag`); tags carried by every case
+  are left out.
+
+### Changed
+
+- `clinical-extraction-synthetic` grows from 10 to 47 notes: 10 in Vietnamese, brand names,
+  units kept as written, single doses, every-other-day and monthly schedules. The system prompt
+  now asks for English generic names and lists the extra abbreviations.
+- `openai_compatible` honours `Retry-After` on retryable responses, capped by the new
+  `max_retry_wait_s` (default 60 s).
+
 ## [0.1.0] - 2026-12-03
 
 ### Added
@@ -30,5 +50,6 @@ All notable changes to this project are documented here. The format follows
 - Example task packs: `clinical-extraction-synthetic` (synthetic notes only) and
   `reasoning-mini`.
 
-[Unreleased]: https://github.com/tuigoku1212/llm-eval-lab/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/tuigoku1212/llm-eval-lab/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/tuigoku1212/llm-eval-lab/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/tuigoku1212/llm-eval-lab/releases/tag/v0.1.0
