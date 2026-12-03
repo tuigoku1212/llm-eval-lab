@@ -105,6 +105,23 @@ def test_openai_compatible_retries_transient_errors() -> None:
     assert sleeps == [0.5, 1.0]
 
 
+def test_openai_compatible_honours_retry_after() -> None:
+    responses = iter(
+        [
+            httpx.Response(429, headers={"Retry-After": "3"}, json={"error": "slow down"}),
+            httpx.Response(429, headers={"Retry-After": "600"}, json={"error": "slow down"}),
+            httpx.Response(503, headers={"Retry-After": "Wed, 21 Oct 2026 07:28:00 GMT"}),
+            httpx.Response(200, json=_openai_ok()),
+        ]
+    )
+    sleeps: list[float] = []
+    provider = _openai(lambda request: next(responses), max_retries=3, retry_backoff_s=0.5)
+    provider._sleep = sleeps.append
+    assert provider.complete(Request("q")).text == "Answer: 4"
+    # server-requested wait, then capped at max_retry_wait_s, then HTTP-date -> backoff
+    assert sleeps == [3.0, 60.0, 2.0]
+
+
 @pytest.mark.parametrize(
     ("status", "kind", "retryable", "calls"),
     [(400, "client", False, 1), (500, "server", True, 3), (429, "rate_limit", True, 3)],

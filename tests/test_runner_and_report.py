@@ -17,9 +17,17 @@ from llm_eval_lab.report import (
     percentile,
     render_markdown,
     summarize,
+    tag_breakdown,
     write_report,
 )
-from llm_eval_lab.runner import Evaluator, RunMeta, TaskInfo, build_request, run_eval
+from llm_eval_lab.runner import (
+    Evaluator,
+    ResultRow,
+    RunMeta,
+    TaskInfo,
+    build_request,
+    run_eval,
+)
 
 from .helpers import FakeAnthropicClient, anthropic_response, make_task
 
@@ -173,7 +181,15 @@ def test_demo_run_end_to_end(demo_run) -> None:
         assert (run_dir / name).is_file()
 
     rows = [json.loads(line) for line in (run_dir / "results.jsonl").read_text().splitlines()]
-    assert len(rows) == 3 * 19
+    summary = json.loads((run_dir / "summary.json").read_text())
+    assert len(rows) == 3 * summary["scope"]["cases"]
+    per_tag = summary["per_tag"]
+    assert per_tag["vietnamese"]["cases"] == 10
+    assert [e["name"] for e in per_tag["vietnamese"]["entries"]] == [
+        "fake-large",
+        "fake-medium",
+        "fake-small",
+    ]
     summary = json.loads((run_dir / "summary.json").read_text())
     board = summary["leaderboard"]
     assert [e["name"] for e in board] == ["fake-large", "fake-medium", "fake-small"]
@@ -190,6 +206,7 @@ def test_demo_run_end_to_end(demo_run) -> None:
         "# Eval report: demo",
         "## Leaderboard",
         "## Per-task breakdown",
+        "## Per-tag breakdown",
         "## Refusals and fallbacks",
         "## Failures",
         "```diff",
@@ -309,3 +326,37 @@ def test_llm_judge_runs_through_evaluator_and_cache(tmp_path: Path) -> None:
     assert rows[0].cached
     assert second.cache is not None
     assert second.cache.hits == 2  # candidate answer and judge verdict
+
+
+def test_tag_breakdown_skips_tags_on_every_case() -> None:
+    def row(model: str, case_id: str, tags: list[str], passed: bool) -> ResultRow:
+        return ResultRow(
+            run_id="r",
+            model=model,
+            provider="fake",
+            model_id=model,
+            variant="baseline",
+            task="t",
+            case_id=case_id,
+            tags=tags,
+            prompt="p",
+            scorer="exact",
+            score=float(passed),
+            passed=passed,
+        )
+
+    rows = [
+        row("a", "c1", ["all", "vi"], True),
+        row("a", "c2", ["all"], False),
+        row("b", "c1", ["all", "vi"], False),
+        row("b", "c2", ["all"], True),
+    ]
+    by_contestant = {("a", "baseline"): rows[:2], ("b", "baseline"): rows[2:]}
+    leaderboard = [
+        {"name": "a", "model": "a", "variant": "baseline"},
+        {"name": "b", "model": "b", "variant": "baseline"},
+    ]
+    out = tag_breakdown(rows, leaderboard, by_contestant)
+    assert list(out) == ["vi"]
+    assert out["vi"]["cases"] == 1
+    assert [(e["name"], e["pass_rate"]) for e in out["vi"]["entries"]] == [("a", 1.0), ("b", 0.0)]

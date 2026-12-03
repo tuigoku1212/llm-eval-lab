@@ -133,12 +133,16 @@ def test_task_globs_resolve_and_report_misses(tmp_path: Path) -> None:
 
 def test_shipped_task_packs(repo_root: Path) -> None:
     clinical = load_task(repo_root / "tasks" / "clinical-extraction-synthetic.yaml")
-    assert 8 <= len(clinical.cases) <= 10
+    assert 40 <= len(clinical.cases) <= 60
     assert clinical.scorer.type == "json_fields"
     raw = (repo_root / "tasks" / "clinical-extraction-synthetic.yaml").read_text()
     assert "SYNTHETIC DATA" in raw
+    ids = [case.id for case in clinical.cases]
+    assert len(ids) == len(set(ids))
     for case in clinical.cases:
-        assert case.input.startswith("[SYNTHETIC NOTE]")
+        vietnamese = "vietnamese" in case.tags
+        marker = "[GHI CHÚ GIẢ LẬP]" if vietnamese else "[SYNTHETIC NOTE]"
+        assert case.input.startswith(marker), case.id
         assert "synthetic" in case.tags
         assert set(case.expected) == {"medication", "dose", "route", "frequency"}
 
