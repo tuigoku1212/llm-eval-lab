@@ -8,8 +8,9 @@
 name: open-models-cpu
 description: >
   Four small open-weight models (3-4B parameters, Ollama default quantization), CPU only,
-  on the synthetic medication-extraction task. temperature 0, fixed seed, one request at a
-  time so latencies are not inflated by queueing.
+  on the synthetic medication-extraction task, with and without three worked examples in the
+  system prompt. temperature 0, fixed seed, one request at a time so latencies are not
+  inflated by queueing.
 
 tasks:
   - tasks/clinical-extraction-synthetic.yaml
@@ -27,6 +28,22 @@ models:
   - provider: openai_compatible
     model: "phi4-mini"
     params: *local
+
+prompts:
+  - name: baseline
+  - name: worked-examples
+    system_append: |
+      Worked examples (none of these notes is in the evaluation set):
+
+      Note: [SYNTHETIC NOTE] Continue home tamsulosin. Start clopidogrel 75 mg PO daily after
+      stent placement.
+      Answer: {"medication": "clopidogrel", "dose": "75 mg", "route": "oral", "frequency": "once daily"}
+
+      Note: [SYNTHETIC NOTE] Post-op pain. Give hydromorphone 0.5 mg IV q3h PRN pain.
+      Answer: {"medication": "hydromorphone", "dose": "0.5 mg", "route": "intravenous", "frequency": "every 3 hours as needed"}
+
+      Note: [GHI CHÚ GIẢ LẬP] Viêm xoang. Bắt đầu cefuroxim 500 mg uống ngày 2 lần.
+      Answer: {"medication": "cefuroxime", "dose": "500 mg", "route": "oral", "frequency": "twice daily"}
 
 concurrency: 1
 
