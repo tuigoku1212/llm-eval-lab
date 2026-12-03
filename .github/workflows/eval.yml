@@ -1,0 +1,61 @@
+# Runs an eval against GitHub Models with the workflow's own GITHUB_TOKEN:
+# no API key or repository secret is needed, only the `models: read` permission.
+# Free-tier rate limits apply, so keep runs small and concurrency low.
+name: Eval (GitHub Models)
+
+on:
+  workflow_dispatch:
+    inputs:
+      config:
+        description: Run config to execute
+        default: configs/github-models.yaml
+      list_only:
+        description: Only print the model catalog
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  models: read
+
+concurrency:
+  group: eval
+  cancel-in-progress: false
+
+jobs:
+  eval:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: astral-sh/setup-uv@v10.4.1
+        with:
+          enable-cache: true
+
+      - name: Install dependencies
+        run: uv sync --locked
+
+      - name: Model catalog
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          curl -fsS -H "Authorization: Bearer $GITHUB_TOKEN" \
+            https://models.github.ai/catalog/models \
+            | jq -r '.[] | [.id, .rate_limit_tier, (.supported_input_modalities | join(","))] | @tsv' \
+            | sort | column -t
+
+      - name: Run eval
+        if: ${{ !inputs.list_only }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CONFIG: ${{ inputs.config }}
+        run: uv run llm-eval run "$CONFIG"
+
+      - name: Upload run
+        if: ${{ !inputs.list_only && always() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: eval-run
+          path: runs/
+          if-no-files-found: ignore
