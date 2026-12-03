@@ -1,0 +1,401 @@
+"""Summaries and Markdown / JSON reports for a finished run directory."""
+
+from __future__ import annotations
+
+import difflib
+import json
+import math
+from collections import defaultdict
+from collections.abc import Iterable, Sequence
+from pathlib import Path
+from typing import Any
+
+from .errors import ConfigError
+from .jsonutil import JSONExtractionError, extract_json
+from .runner import ResultRow, RunMeta
+
+MAX_DIFF_LINES = 30
+
+
+# ---------------------------------------------------------------------------- loading
+
+
+def load_run(run_dir: str | Path) -> tuple[RunMeta, list[ResultRow]]:
+    run_dir = Path(run_dir)
+    meta_path, results_path = run_dir / "run.json", run_dir / "results.jsonl"
+    if not meta_path.is_file() or not results_path.is_file():
+        raise ConfigError(f"{run_dir}: not a run directory (expected run.json and results.jsonl)")
+    meta = RunMeta.model_validate_json(meta_path.read_text(encoding="utf-8"))
+    rows = [
+        ResultRow.model_validate_json(line)
+        for line in results_path.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    return meta, rows
+
+
+# ---------------------------------------------------------------------------- statistics
+
+
+def percentile(values: Sequence[float], q: float) -> float | None:
+    """Linear-interpolated percentile (same convention as numpy's default)."""
+    if not values:
+        return None
+    ordered = sorted(values)
+    rank = (len(ordered) - 1) * q / 100
+    low = math.floor(rank)
+    high = min(low + 1, len(ordered) - 1)
+    return ordered[low] + (ordered[high] - ordered[low]) * (rank - low)
+
+
+def aggregate(rows: Sequence[ResultRow]) -> dict[str, Any]:
+    n = len(rows)
+    passed = sum(r.passed for r in rows)
+    latencies = [r.latency_s for r in rows if r.error is None]
+    costs = [r.cost_usd for r in rows if r.cost_usd is not None]
+    return {
+        "n": n,
+        "passed": passed,
+        "pass_rate": passed / n if n else 0.0,
+        "mean_score": sum(r.score for r in rows) / n if n else 0.0,
+        "p50_latency_s": percentile(latencies, 50),
+        "p95_latency_s": percentile(latencies, 95),
+        "input_tokens": sum(r.input_tokens for r in rows),
+        "output_tokens": sum(r.output_tokens for r in rows),
+        "cost_usd": sum(costs) if costs else None,
+        "refusals": sum(r.refusal for r in rows),
+        "fallbacks": sum(r.fallback_ran for r in rows),
+        "errors": sum(r.error is not None for r in rows),
+        "cache_hits": sum(r.cached for r in rows),
+    }
+
+
+def _rank_key(entry: dict[str, Any]) -> tuple[float, ...]:
+    cost = entry["cost_usd"] if entry["cost_usd"] is not None else math.inf
+    p50 = entry["p50_latency_s"] if entry["p50_latency_s"] is not None else math.inf
+    return (-entry["pass_rate"], -entry["mean_score"], cost, p50)
+
+
+def contestant_name(model: str, variant: str, multi_variant: bool) -> str:
+    return f"{model} [{variant}]" if multi_variant else model
+
+
+def summarize(meta: RunMeta, rows: Sequence[ResultRow]) -> dict[str, Any]:
+    """Compute the JSON summary (leaderboard, per-task breakdown, flags, totals)."""
+    multi = len(meta.prompts) > 1
+    by_contestant: dict[tuple[str, str], list[ResultRow]] = defaultdict(list)
+    for row in rows:
+        by_contestant[(row.model, row.variant)].append(row)
+
+    leaderboard: list[dict[str, Any]] = []
+    for spec in meta.models:
+        for variant in meta.prompts:
+            group = by_contestant.get((spec.name, variant.name))
+            if not group:
+                continue
+            leaderboard.append(
+                {
+                    "name": contestant_name(spec.name, variant.name, multi),
+                    "model": spec.name,
+                    "variant": variant.name,
+                    "provider": spec.provider,
+                    "model_id": spec.model,
+                    **aggregate(group),
+                }
+            )
+    leaderboard.sort(key=_rank_key)
+    for rank, entry in enumerate(leaderboard, start=1):
+        entry["rank"] = rank
+
+    per_task: dict[str, list[dict[str, Any]]] = {}
+    for task in meta.tasks:
+        entries = []
+        for entry in leaderboard:
+            group = [
+                r for r in by_contestant[(entry["model"], entry["variant"])] if r.task == task.name
+            ]
+            if group:
+                entries.append({"name": entry["name"], **aggregate(group)})
+        per_task[task.name] = entries
+
+    flagged = [
+        {
+            "name": contestant_name(r.model, r.variant, multi),
+            "task": r.task,
+            "case_id": r.case_id,
+            "event": "refusal" if r.refusal else "fallback",
+            "served_by": r.served_by,
+            "category": r.refusal_category,
+            "score": r.score,
+        }
+        for r in rows
+        if r.refusal or r.fallback_ran
+    ]
+    costs = [r.cost_usd for r in rows if r.cost_usd is not None]
+    spend = [r.cost_usd for r in rows if r.cost_usd is not None and not r.cached]
+    return {
+        "run_id": meta.run_id,
+        "name": meta.name,
+        "description": meta.description,
+        "created_at": meta.created_at,
+        "llm_eval_version": meta.llm_eval_version,
+        "duration_s": meta.duration_s,
+        "scope": {
+            "models": len(meta.models),
+            "prompt_variants": len(meta.prompts),
+            "tasks": len(meta.tasks),
+            "cases": sum(t.cases for t in meta.tasks),
+            "evaluations": len(rows),
+        },
+        "totals": {
+            "passed": sum(r.passed for r in rows),
+            "failed": sum(not r.passed and not r.refusal and r.error is None for r in rows),
+            "refusals": sum(r.refusal for r in rows),
+            "fallbacks": sum(r.fallback_ran for r in rows),
+            "errors": sum(r.error is not None for r in rows),
+            "cache_hits": sum(r.cached for r in rows),
+            "est_cost_usd": sum(costs) if costs else None,
+            "spend_usd": sum(spend) if costs else None,
+        },
+        "leaderboard": leaderboard,
+        "per_task": per_task,
+        "flagged": flagged,
+    }
+
+
+# ---------------------------------------------------------------------------- formatting
+
+
+def _pct(value: float) -> str:
+    return f"{value * 100:.1f}%"
+
+
+def _secs(value: float | None) -> str:
+    return "-" if value is None else f"{value:.2f} s"
+
+
+def _usd(value: float | None) -> str:
+    if value is None:
+        return "n/a"
+    if 0 < value < 0.0001:
+        return "<$0.0001"
+    return f"${value:.4f}"
+
+
+def _plural(count: int, word: str) -> str:
+    return f"{count} {word}{'' if count == 1 else 's'}"
+
+
+def _cell(value: Any) -> str:
+    return str(value).replace("|", "\\|").replace("\n", " ")
+
+
+def md_table(headers: Sequence[str], rows: Iterable[Sequence[Any]], align: str) -> str:
+    """Render a Markdown table; ``align`` has one char per column: l, r or c."""
+    marks = {"l": "---", "r": "--:", "c": ":-:"}
+    lines = [
+        "| " + " | ".join(headers) + " |",
+        "|" + "|".join(marks[a] for a in align) + "|",
+    ]
+    lines += ["| " + " | ".join(_cell(v) for v in row) + " |" for row in rows]
+    return "\n".join(lines)
+
+
+def _flags(entry: dict[str, Any]) -> str:
+    parts = []
+    for key, word in (("refusals", "refusal"), ("fallbacks", "fallback"), ("errors", "error")):
+        if entry[key]:
+            parts.append(_plural(entry[key], word))
+    return ", ".join(parts) or "-"
+
+
+def render_leaderboard(summary: dict[str, Any]) -> str:
+    rows = [
+        (
+            e["rank"],
+            f"`{e['name']}`",
+            f"{_pct(e['pass_rate'])} ({e['passed']}/{e['n']})",
+            f"{e['mean_score']:.3f}",
+            _secs(e["p50_latency_s"]),
+            _secs(e["p95_latency_s"]),
+            f"{e['input_tokens']:,} / {e['output_tokens']:,}",
+            _usd(e["cost_usd"]),
+            _flags(e),
+        )
+        for e in summary["leaderboard"]
+    ]
+    headers = [
+        "#",
+        "Model",
+        "Pass rate",
+        "Mean score",
+        "p50 latency",
+        "p95 latency",
+        "Tokens in / out",
+        "Est. cost",
+        "Flags",
+    ]
+    return md_table(headers, rows, "rlrrrrrrl")
+
+
+def render_per_task(summary: dict[str, Any]) -> str:
+    tasks = list(summary["per_task"])
+    by_task = {t: {e["name"]: e for e in summary["per_task"][t]} for t in tasks}
+    rows = []
+    for entry in summary["leaderboard"]:
+        cells = [f"`{entry['name']}`"]
+        for task in tasks:
+            e = by_task[task].get(entry["name"])
+            cells.append("-" if e is None else f"{_pct(e['pass_rate'])} ({e['mean_score']:.2f})")
+        rows.append(cells)
+    return md_table(["Model", *tasks], rows, "l" + "r" * len(tasks))
+
+
+def _expected_text(row: ResultRow) -> str:
+    if isinstance(row.expected, dict | list):
+        return json.dumps(row.expected, indent=2, sort_keys=True, ensure_ascii=False)
+    if row.scorer == "regex":
+        return row.reference or f"/{row.expected}/"
+    if row.expected is not None:
+        return str(row.expected)
+    return row.reference or ""
+
+
+def _actual_text(row: ResultRow) -> str:
+    if isinstance(row.expected, dict | list):
+        try:
+            parsed = extract_json(row.output)
+            return json.dumps(parsed, indent=2, sort_keys=True, ensure_ascii=False)
+        except JSONExtractionError:
+            pass
+    return row.output
+
+
+def render_diff(row: ResultRow) -> str:
+    diff = list(
+        difflib.unified_diff(
+            _expected_text(row).splitlines(),
+            _actual_text(row).splitlines(),
+            fromfile="expected",
+            tofile="actual",
+            lineterm="",
+        )
+    )
+    if not diff:
+        return "_(no textual difference; see the scorer detail)_"
+    if len(diff) > MAX_DIFF_LINES:
+        hidden = len(diff) - MAX_DIFF_LINES
+        diff = [*diff[:MAX_DIFF_LINES], f"... ({hidden} more diff lines)"]
+    return "```diff\n" + "\n".join(diff) + "\n```"
+
+
+def render_markdown(
+    meta: RunMeta, rows: Sequence[ResultRow], summary: dict[str, Any], max_failures: int = 20
+) -> str:
+    scope, totals = summary["scope"], summary["totals"]
+    multi = len(meta.prompts) > 1
+    out: list[str] = [f"# Eval report: {meta.name}", ""]
+    if meta.description:
+        out += [f"> {meta.description.strip()}", ""]
+    out += [
+        f"- **Run:** `{meta.run_id}` ({meta.created_at}, llm-eval-lab {meta.llm_eval_version})",
+        f"- **Scope:** {_plural(scope['models'], 'model')} x "
+        f"{_plural(scope['prompt_variants'], 'prompt variant')} x "
+        f"{_plural(scope['tasks'], 'task')} ({scope['cases']} cases) = "
+        f"{scope['evaluations']} evaluations",
+        f"- **Cache:** {totals['cache_hits']} of {scope['evaluations']} responses served from "
+        f"cache",
+        f"- **Est. cost:** {_usd(totals['est_cost_usd'])} at list prices "
+        f"(new spend this run: {_usd(totals['spend_usd'])})",
+        f"- **Flags:** {_plural(totals['refusals'], 'refusal')}, "
+        f"{_plural(totals['fallbacks'], 'fallback-served answer')}, "
+        f"{_plural(totals['errors'], 'error')}",
+        "",
+        "## Leaderboard",
+        "",
+        render_leaderboard(summary),
+        "",
+        "Ranked by pass rate, then mean score, then cost. Latency percentiles exclude errored "
+        "calls; cached rows report the latency of the original call.",
+        "",
+        "## Per-task breakdown",
+        "",
+        "Pass rate (mean score) per task.",
+        "",
+        render_per_task(summary),
+        "",
+    ]
+
+    if summary["flagged"]:
+        out += [
+            "## Refusals and fallbacks",
+            "",
+            "Refusals are recorded as failures and never scored as text. Fallback rows were "
+            "answered by a **different model** than the one requested (see *Served by*): they "
+            "are scored, but review them before crediting the requested model.",
+            "",
+            md_table(
+                ["Model", "Task", "Case", "Event", "Served by", "Category / score"],
+                [
+                    (
+                        f"`{f['name']}`",
+                        f["task"],
+                        f["case_id"],
+                        f["event"],
+                        f"`{f['served_by']}`" if f["served_by"] else "-",
+                        (f["category"] or "-")
+                        if f["event"] == "refusal"
+                        else f"score {f['score']:.2f}",
+                    )
+                    for f in summary["flagged"]
+                ],
+                "llllll",
+            ),
+            "",
+        ]
+
+    task_order = {t.name: i for i, t in enumerate(meta.tasks)}
+    contestant_order = {e["name"]: i for i, e in enumerate(summary["leaderboard"])}
+    failures = sorted(
+        (r for r in rows if not r.passed and not r.refusal),
+        key=lambda r: (
+            task_order.get(r.task, 0),
+            r.task,
+            r.case_id,
+            contestant_order.get(contestant_name(r.model, r.variant, multi), 0),
+        ),
+    )
+    out += ["## Failures", ""]
+    if not failures:
+        out += ["No failures. Every case met its pass threshold.", ""]
+    else:
+        shown = failures[:max_failures]
+        out += [
+            f"Showing {len(shown)} of {len(failures)} failed evaluations, grouped by case. "
+            "Full rows are in `results.jsonl`.",
+            "",
+        ]
+        for row in shown:
+            name = contestant_name(row.model, row.variant, multi)
+            out.append(f"### `{name}` / {row.task} / {row.case_id} (score {row.score:.2f})")
+            out.append("")
+            if row.error:
+                out += [f"**Error ({row.error_kind}):** {row.error}", ""]
+                continue
+            if row.detail:
+                out += [f"**Why:** {row.detail}", ""]
+            if row.fallback_ran:
+                out += [f"_Served by fallback model `{row.served_by}`._", ""]
+            out += [render_diff(row), ""]
+    return "\n".join(out).rstrip() + "\n"
+
+
+def write_report(run_dir: str | Path, max_failures: int = 20) -> tuple[Path, dict[str, Any]]:
+    """(Re)generate ``report.md`` and ``summary.json`` for a run directory."""
+    run_dir = Path(run_dir)
+    meta, rows = load_run(run_dir)
+    summary = summarize(meta, rows)
+    report_path = run_dir / "report.md"
+    report_path.write_text(render_markdown(meta, rows, summary, max_failures), encoding="utf-8")
+    (run_dir / "summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+    return report_path, summary

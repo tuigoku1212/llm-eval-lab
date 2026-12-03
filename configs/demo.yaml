@@ -1,0 +1,33 @@
+# Offline demo: three simulated models of different quality, speed and price.
+# Uses the deterministic `fake` provider, so it needs no API key and no network, and
+# produces the same scores on every machine.
+#
+#   uv run llm-eval run configs/demo.yaml
+name: demo
+description: Offline demo with three simulated models (fake provider, no API key needed).
+
+tasks:
+  - tasks/clinical-extraction-synthetic.yaml
+  - tasks/reasoning-mini.yaml
+
+models:
+  - provider: fake
+    model: fake-large
+    params: {accuracy: 0.95, latency_ms: 1400, fallback_rate: 0.05, seed: 2}
+  - provider: fake
+    model: fake-medium
+    params: {accuracy: 0.85, latency_ms: 600}
+  - provider: fake
+    model: fake-small
+    params: {accuracy: 0.6, latency_ms: 150, refusal_rate: 0.05}
+
+concurrency: 8
+output_dir: runs
+cache_dir: .cache/llm-eval
+
+# Illustrative prices for the simulated models (USD per 1M tokens). Real model prices
+# come from the built-in table in src/llm_eval_lab/pricing.py and can be overridden here.
+pricing:
+  fake-large: {input: 4.0, output: 20.0}
+  fake-medium: {input: 1.0, output: 5.0}
+  fake-small: {input: 0.1, output: 0.5}

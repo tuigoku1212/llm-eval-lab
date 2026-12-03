@@ -1,0 +1,71 @@
+name: reasoning-mini
+description: >
+  Short arithmetic and logic items with unambiguous answers. Numeric answers are scored with
+  numeric_tolerance (last number in the reply); word answers override the scorer with a
+  regex on the final "Answer:" line.
+
+system: |
+  Solve the problem. You may reason briefly, but end your reply with a final line of the
+  form "Answer: <answer>".
+
+scorer:
+  type: numeric_tolerance
+  abs_tol: 0.01
+
+cases:
+  - id: arith-01
+    tags: [arithmetic]
+    input: What is 17 * 24?
+    expected: 408
+
+  - id: arith-02
+    tags: [arithmetic, word-problem]
+    input: A train travels 180 km in 2.5 hours. What is its average speed in km/h?
+    expected: 72
+
+  - id: arith-03
+    tags: [arithmetic, percent]
+    input: >
+      A jacket costs $40. It is discounted by 25%, then 10% sales tax is applied to the
+      discounted price. What is the final price in dollars?
+    expected: 33
+
+  - id: arith-04
+    tags: [arithmetic, word-problem]
+    input: >
+      Tom has twice as many apples as Jane. Together they have 18 apples. How many apples
+      does Tom have?
+    expected: 12
+
+  - id: logic-01
+    tags: [logic, trick]
+    input: A farmer has 17 sheep. All but 9 run away. How many sheep are left?
+    expected: 9
+
+  - id: logic-02
+    tags: [logic, sequence]
+    input: What is the next number in the sequence 2, 6, 12, 20, 30, ...?
+    expected: 42
+
+  - id: logic-03
+    tags: [logic, ordering]
+    input: Alice is older than Bob. Bob is older than Carol. Who is the youngest?
+    expected: '(?i)answer:\W*carol\b'
+    reference: "Answer: Carol"
+    scorer: {type: regex}
+
+  - id: logic-04
+    tags: [logic, syllogism]
+    input: >
+      All bloops are razzies and all razzies are lazzies. Are all bloops definitely lazzies?
+      Answer yes or no.
+    expected: '(?i)answer:\W*yes\b'
+    reference: "Answer: Yes"
+    scorer: {type: regex}
+
+  - id: logic-05
+    tags: [logic, calendar]
+    input: Today is Wednesday. What day of the week will it be 10 days from today?
+    expected: '(?i)answer:\W*saturday\b'
+    reference: "Answer: Saturday"
+    scorer: {type: regex}

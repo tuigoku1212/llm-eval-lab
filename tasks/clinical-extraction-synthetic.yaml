@@ -1,0 +1,105 @@
+# =============================================================================
+# SYNTHETIC DATA. Every note in this file was written for this benchmark.
+# The notes describe no real patient, contain no real identifiers, and are not
+# medical advice. Doses are typical textbook values chosen only so the
+# extraction target is unambiguous.
+# =============================================================================
+name: clinical-extraction-synthetic
+description: >
+  Extract the new or changed medication order (medication, dose, route, frequency) from
+  short SYNTHETIC clinical notes as JSON. Tests abbreviation expansion (PO, BID, q8h, PRN)
+  and ignoring medications that are only mentioned as context.
+
+system: |
+  You extract medication orders from clinical notes.
+  Identify the single medication that is being started or changed in the note; other
+  medications mentioned (e.g. "continue ...") are context only.
+
+  Reply with only a JSON object with exactly these keys:
+    "medication": generic drug name, lowercase (e.g. "metformin")
+    "dose": amount and unit for one administration (e.g. "500 mg", "10 units", "2 puffs")
+    "route": one of "oral", "intravenous", "subcutaneous", "intramuscular", "inhaled",
+             "topical", "sublingual"
+    "frequency": plain English, e.g. "once daily", "twice daily", "every 8 hours",
+                 "at bedtime", "once weekly", "every 2 weeks"
+
+  Expand abbreviations: PO -> oral, IV -> intravenous, SC/subcut -> subcutaneous,
+  daily/qd -> once daily, BID -> twice daily, TID -> three times daily, qHS -> at bedtime,
+  qNh -> every N hours, every other week -> every 2 weeks. For PRN orders append
+  " as needed" to the frequency (e.g. "every 8 hours as needed").
+
+scorer:
+  type: json_fields
+  fields: [medication, dose, route, frequency]
+  pass_threshold: 1.0   # all four fields must match; partial credit still shows in mean score
+
+cases:
+  - id: note-01
+    tags: [synthetic, abbreviations]
+    input: |
+      [SYNTHETIC NOTE] 58F with type 2 diabetes, A1c 8.1%. Start metformin 500 mg PO BID
+      with meals. Recheck BMP in 3 months.
+    expected: {medication: metformin, dose: 500 mg, route: oral, frequency: twice daily}
+
+  - id: note-02
+    tags: [synthetic, abbreviations]
+    input: |
+      [SYNTHETIC NOTE] 64M, BP 152/94 on repeat readings. Begin lisinopril 10 mg PO daily.
+      Home BP log, follow up in 4 weeks.
+    expected: {medication: lisinopril, dose: 10 mg, route: oral, frequency: once daily}
+
+  - id: note-03
+    tags: [synthetic, inpatient, abbreviations]
+    input: |
+      [SYNTHETIC NOTE] Admitted with community-acquired pneumonia. Start ceftriaxone 1 g IV
+      q24h. Blood cultures pending.
+    expected: {medication: ceftriaxone, dose: 1 g, route: intravenous, frequency: every 24 hours}
+
+  - id: note-04
+    tags: [synthetic, inpatient]
+    input: |
+      [SYNTHETIC NOTE] Post-op day 1, low mobility. VTE prophylaxis: enoxaparin 40 mg subcut
+      once daily.
+    expected: {medication: enoxaparin, dose: 40 mg, route: subcutaneous, frequency: once daily}
+
+  - id: note-05
+    tags: [synthetic, prn]
+    input: |
+      [SYNTHETIC NOTE] Mild intermittent asthma. Rx albuterol HFA 2 puffs inhaled q4h PRN
+      wheeze. Reviewed inhaler technique.
+    expected: {medication: albuterol, dose: 2 puffs, route: inhaled, frequency: every 4 hours as needed}
+
+  - id: note-06
+    tags: [synthetic, dose-change]
+    input: |
+      [SYNTHETIC NOTE] LDL above goal on current statin. Increase atorvastatin from 20 mg to
+      40 mg PO qHS.
+    expected: {medication: atorvastatin, dose: 40 mg, route: oral, frequency: at bedtime}
+
+  - id: note-07
+    tags: [synthetic, distractor]
+    input: |
+      [SYNTHETIC NOTE] Primary hypothyroidism, TSH 9.2. Continue home amlodipine 5 mg daily.
+      START levothyroxine 50 mcg PO daily before breakfast.
+    expected: {medication: levothyroxine, dose: 50 mcg, route: oral, frequency: once daily}
+
+  - id: note-08
+    tags: [synthetic, biologic]
+    input: |
+      [SYNTHETIC NOTE] Moderate-to-severe rheumatoid arthritis, inadequate response to
+      methotrexate. Start adalimumab 40 mg subcut every other week. TB screen negative.
+    expected: {medication: adalimumab, dose: 40 mg, route: subcutaneous, frequency: every 2 weeks}
+
+  - id: note-09
+    tags: [synthetic, insulin]
+    input: |
+      [SYNTHETIC NOTE] Fasting glucose consistently above target. Start insulin glargine
+      10 units SC qHS; titrate by fasting readings.
+    expected: {medication: insulin glargine, dose: 10 units, route: subcutaneous, frequency: at bedtime}
+
+  - id: note-10
+    tags: [synthetic, prn, inpatient, distractor]
+    input: |
+      [SYNTHETIC NOTE] Chemotherapy-related nausea. Continue home sertraline. Add ondansetron
+      4 mg IV q8h PRN nausea.
+    expected: {medication: ondansetron, dose: 4 mg, route: intravenous, frequency: every 8 hours as needed}

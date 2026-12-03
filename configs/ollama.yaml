@@ -1,0 +1,26 @@
+# Local models through any OpenAI-compatible server (Ollama, LM Studio, vLLM, llama.cpp).
+# Start the server first, e.g. `ollama serve` and `ollama pull llama3.2`.
+#
+#   uv run llm-eval run configs/ollama.yaml
+#
+# base_url may be given with or without the trailing /v1. For hosted gateways that need a
+# key, set `api_key_env: MY_GATEWAY_KEY` (the name of an env var, never the key itself).
+name: local
+description: Local models via Ollama's OpenAI-compatible endpoint.
+
+tasks:
+  - tasks/*.yaml
+
+models:
+  - provider: openai_compatible
+    model: llama3.2
+    params: {base_url: "http://localhost:11434", temperature: 0, seed: 7}
+  - provider: openai_compatible
+    model: "qwen2.5:7b"
+    params: {base_url: "http://localhost:11434/v1", temperature: 0, seed: 7}
+
+concurrency: 2
+
+pricing:  # local inference: no per-token price
+  llama3.2: {input: 0, output: 0}
+  "qwen2.5:7b": {input: 0, output: 0}
