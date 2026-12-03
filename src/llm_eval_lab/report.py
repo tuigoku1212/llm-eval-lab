@@ -118,6 +118,8 @@ def summarize(meta: RunMeta, rows: Sequence[ResultRow]) -> dict[str, Any]:
                 entries.append({"name": entry["name"], **aggregate(group)})
         per_task[task.name] = entries
 
+    per_tag = tag_breakdown(rows, leaderboard, by_contestant)
+
     flagged = [
         {
             "name": contestant_name(r.model, r.variant, multi),
@@ -159,8 +161,39 @@ def summarize(meta: RunMeta, rows: Sequence[ResultRow]) -> dict[str, Any]:
         },
         "leaderboard": leaderboard,
         "per_task": per_task,
+        "per_tag": per_tag,
         "flagged": flagged,
     }
+
+
+def tag_breakdown(
+    rows: Sequence[ResultRow],
+    leaderboard: Sequence[dict[str, Any]],
+    by_contestant: dict[tuple[str, str], list[ResultRow]],
+) -> dict[str, dict[str, Any]]:
+    """Per-tag slices: ``{tag: {"cases": n, "entries": [{name, **aggregate}, ...]}}``.
+
+    Tags carried by every case of the run (e.g. a blanket ``synthetic``) say nothing about
+    where models differ, so they are left out. Tags are sorted by case count, then name.
+    """
+    cases_by_tag: dict[str, set[tuple[str, str]]] = defaultdict(set)
+    all_cases = {(r.task, r.case_id) for r in rows}
+    for row in rows:
+        for tag in row.tags:
+            cases_by_tag[tag].add((row.task, row.case_id))
+    tags = sorted(
+        (tag for tag, cases in cases_by_tag.items() if cases != all_cases),
+        key=lambda tag: (-len(cases_by_tag[tag]), tag),
+    )
+    out: dict[str, dict[str, Any]] = {}
+    for tag in tags:
+        entries = []
+        for entry in leaderboard:
+            group = [r for r in by_contestant[(entry["model"], entry["variant"])] if tag in r.tags]
+            if group:
+                entries.append({"name": entry["name"], **aggregate(group)})
+        out[tag] = {"cases": len(cases_by_tag[tag]), "entries": entries}
+    return out
 
 
 # ---------------------------------------------------------------------------- formatting
@@ -251,6 +284,20 @@ def render_per_task(summary: dict[str, Any]) -> str:
     return md_table(["Model", *tasks], rows, "l" + "r" * len(tasks))
 
 
+def render_per_tag(summary: dict[str, Any]) -> str:
+    names = [e["name"] for e in summary["leaderboard"]]
+    rows = []
+    for tag, info in summary.get("per_tag", {}).items():
+        by_name = {e["name"]: e for e in info["entries"]}
+        cells = [f"`{tag}`", info["cases"]]
+        for name in names:
+            e = by_name.get(name)
+            cells.append("-" if e is None else _pct(e["pass_rate"]))
+        rows.append(cells)
+    headers = ["Tag", "Cases", *(f"`{n}`" for n in names)]
+    return md_table(headers, rows, "lr" + "r" * len(names))
+
+
 def _expected_text(row: ResultRow) -> str:
     if isinstance(row.expected, dict | list):
         return json.dumps(row.expected, indent=2, sort_keys=True, ensure_ascii=False)
@@ -325,6 +372,15 @@ def render_markdown(
         render_per_task(summary),
         "",
     ]
+    if summary.get("per_tag"):
+        out += [
+            "## Per-tag breakdown",
+            "",
+            "Pass rate on the cases carrying each tag (a case can carry several tags).",
+            "",
+            render_per_tag(summary),
+            "",
+        ]
 
     if summary["flagged"]:
         out += [

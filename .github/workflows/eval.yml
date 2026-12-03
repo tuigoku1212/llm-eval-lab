@@ -1,22 +1,17 @@
-# Runs an eval against GitHub Models with the workflow's own GITHUB_TOKEN:
-# no API key or repository secret is needed, only the `models: read` permission.
-# Free-tier rate limits apply, so keep runs small and concurrency low.
-name: Eval (GitHub Models)
+# Runs an eval against small open-weight models served by Ollama on the runner itself:
+# no API key, no secret, no cost beyond Actions minutes. Model weights are pulled onto the
+# ephemeral runner, never into the repository.
+name: Eval (open models on the runner)
 
 on:
   workflow_dispatch:
     inputs:
       config:
-        description: Run config to execute
-        default: configs/github-models.yaml
-      list_only:
-        description: Only print the model catalog
-        type: boolean
-        default: false
+        description: Run config (its localhost:11434 models are pulled first)
+        default: configs/ci-open-models.yaml
 
 permissions:
   contents: read
-  models: read
 
 concurrency:
   group: eval
@@ -25,7 +20,14 @@ concurrency:
 jobs:
   eval:
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 150
+    services:
+      ollama:
+        image: ollama/ollama:latest
+        ports:
+          - 11434:11434
+    env:
+      CONFIG: ${{ inputs.config }}
     steps:
       - uses: actions/checkout@v7
 
@@ -36,24 +38,29 @@ jobs:
       - name: Install dependencies
         run: uv sync --locked
 
-      - name: Model catalog
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Pull models
         run: |
-          curl -fsS -H "Authorization: Bearer $GITHUB_TOKEN" \
-            https://models.github.ai/catalog/models \
-            | jq -r '.[] | [.id, .rate_limit_tier, (.supported_input_modalities | join(","))] | @tsv' \
-            | sort | column -t
+          curl -fsS http://localhost:11434/api/version; echo
+          models=$(uv run python -c '
+          import os, yaml
+          cfg = yaml.safe_load(open(os.environ["CONFIG"]))
+          for m in cfg["models"]:
+              if "11434" in str(m.get("params", {}).get("base_url", "")):
+                  print(m["model"])
+          ')
+          for m in $models; do
+            echo "::group::pull $m"
+            curl -fsS http://localhost:11434/api/pull -d "{\"model\": \"$m\", \"stream\": false}"
+            echo; echo "::endgroup::"
+          done
+          curl -fsS http://localhost:11434/api/tags \
+            | jq -r '.models[] | [.name, .details.parameter_size, .details.quantization_level, .digest[0:12]] | @tsv'
 
       - name: Run eval
-        if: ${{ !inputs.list_only }}
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          CONFIG: ${{ inputs.config }}
         run: uv run llm-eval run "$CONFIG"
 
       - name: Upload run
-        if: ${{ !inputs.list_only && always() }}
+        if: always()
         uses: actions/upload-artifact@v7
         with:
           name: eval-run

@@ -1,0 +1,37 @@
+# Small open-weight models on a stock GitHub Actions runner (4 vCPU, no GPU), served by
+# Ollama. Run it with the "Eval (open models on the runner)" workflow, or locally:
+#
+#   ollama serve &  ollama pull llama3.2:3b  (and the other tags below)
+#   uv run llm-eval run configs/ci-open-models.yaml
+#
+# Latency numbers from this config describe a CPU-only runner, not a laptop or a GPU box.
+name: open-models-cpu
+description: >
+  Four small open-weight models (3-4B parameters, Ollama default quantization), CPU only,
+  on the synthetic medication-extraction task. temperature 0, fixed seed, one request at a
+  time so latencies are not inflated by queueing.
+
+tasks:
+  - tasks/clinical-extraction-synthetic.yaml
+
+models:
+  - provider: openai_compatible
+    model: "llama3.2:3b"
+    params: &local {base_url: "http://localhost:11434", temperature: 0, seed: 7, max_tokens: 200, timeout_s: 300}
+  - provider: openai_compatible
+    model: "qwen2.5:3b"
+    params: *local
+  - provider: openai_compatible
+    model: "gemma3:4b"
+    params: *local
+  - provider: openai_compatible
+    model: "phi4-mini"
+    params: *local
+
+concurrency: 1
+
+pricing:  # self-hosted: no per-token price
+  "llama3.2:3b": {input: 0, output: 0}
+  "qwen2.5:3b": {input: 0, output: 0}
+  "gemma3:4b": {input: 0, output: 0}
+  "phi4-mini": {input: 0, output: 0}

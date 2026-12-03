@@ -25,7 +25,7 @@ class OpenAICompatibleParams(ProviderParams):
     """``params`` block for ``provider: openai_compatible``."""
 
     NON_SEMANTIC: ClassVar[frozenset[str]] = frozenset(
-        {"api_key_env", "timeout_s", "max_retries", "retry_backoff_s"}
+        {"api_key_env", "timeout_s", "max_retries", "retry_backoff_s", "max_retry_wait_s"}
     )
 
     base_url: str = "http://localhost:11434"
@@ -38,6 +38,8 @@ class OpenAICompatibleParams(ProviderParams):
     timeout_s: float = Field(default=120.0, gt=0)
     max_retries: int = Field(default=2, ge=0, le=10)
     retry_backoff_s: float = Field(default=1.0, ge=0)
+    #: Upper bound on a server-requested wait (``Retry-After``) between retries.
+    max_retry_wait_s: float = Field(default=60.0, ge=0)
 
     @field_validator("base_url")
     @classmethod
@@ -110,6 +112,7 @@ class OpenAICompatibleProvider(Provider):
         start = time.perf_counter()
         for attempt in range(attempts):
             last = attempt == attempts - 1
+            wait: float | None = None
             try:
                 response = self.client.post(self.url, json=body, headers=headers)
             except httpx.TransportError as exc:
@@ -123,7 +126,10 @@ class OpenAICompatibleProvider(Provider):
                     return self._parse(response, request, latency)
                 if response.status_code not in _RETRYABLE_STATUS or last:
                     raise _status_error(response)
-            self._sleep(self.params.retry_backoff_s * (2**attempt))
+                wait = retry_after_s(response)
+            if wait is None:
+                wait = self.params.retry_backoff_s * (2**attempt)
+            self._sleep(min(wait, self.params.max_retry_wait_s))
         raise AssertionError("unreachable")  # pragma: no cover
 
     def _parse(self, response: httpx.Response, request: Request, latency: float) -> Completion:
@@ -149,6 +155,18 @@ class OpenAICompatibleProvider(Provider):
             refusal=bool(refusal_text),
             served_by=data.get("model") or self.model,
         )
+
+
+def retry_after_s(response: httpx.Response) -> float | None:
+    """Seconds the server asked us to wait (``Retry-After``, delta-seconds form only)."""
+    value = response.headers.get("retry-after")
+    if value is None:
+        return None
+    try:
+        seconds = float(value)
+    except ValueError:
+        return None  # HTTP-date form: fall back to exponential backoff
+    return max(seconds, 0.0)
 
 
 def _status_error(response: httpx.Response) -> ProviderError:

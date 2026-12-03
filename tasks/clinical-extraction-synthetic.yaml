@@ -7,25 +7,32 @@
 name: clinical-extraction-synthetic
 description: >
   Extract the new or changed medication order (medication, dose, route, frequency) from
-  short SYNTHETIC clinical notes as JSON. Tests abbreviation expansion (PO, BID, q8h, PRN)
-  and ignoring medications that are only mentioned as context.
+  short SYNTHETIC clinical notes (English and Vietnamese) as JSON. Tests abbreviation
+  expansion (PO, BID, q8h, PRN), brand-to-generic mapping, units kept as written, and
+  ignoring medications that are only mentioned as context.
 
 system: |
   You extract medication orders from clinical notes.
   Identify the single medication that is being started or changed in the note; other
-  medications mentioned (e.g. "continue ...") are context only.
+  medications mentioned (e.g. "continue ...", "stop ...", "hold ...") are context only.
+  Notes may be written in English or Vietnamese; always answer in English.
 
   Reply with only a JSON object with exactly these keys:
-    "medication": generic drug name, lowercase (e.g. "metformin")
-    "dose": amount and unit for one administration (e.g. "500 mg", "10 units", "2 puffs")
+    "medication": English generic name, lowercase (e.g. "metformin"), even when the note
+                  uses a brand name, an abbreviation or a local spelling
+    "dose": amount and unit for one administration, as written in the note (do not convert
+            units), with a space between number and unit (e.g. "500 mg", "10 units",
+            "2 puffs")
     "route": one of "oral", "intravenous", "subcutaneous", "intramuscular", "inhaled",
              "topical", "sublingual"
     "frequency": plain English, e.g. "once daily", "twice daily", "every 8 hours",
-                 "at bedtime", "once weekly", "every 2 weeks"
+                 "at bedtime", "once weekly", "every 2 weeks", "once monthly", "once"
 
   Expand abbreviations: PO -> oral, IV -> intravenous, SC/subcut -> subcutaneous,
-  daily/qd -> once daily, BID -> twice daily, TID -> three times daily, qHS -> at bedtime,
-  qNh -> every N hours, every other week -> every 2 weeks. For PRN orders append
+  IM -> intramuscular, SL -> sublingual, daily/qd -> once daily, BID -> twice daily,
+  TID -> three times daily, QID -> four times daily, qHS -> at bedtime,
+  qNh -> every N hours, qNmin -> every N minutes, every other day -> every 2 days,
+  every other week -> every 2 weeks; a single dose -> "once". For PRN orders append
   " as needed" to the frequency (e.g. "every 8 hours as needed").
 
 scorer:
@@ -103,3 +110,231 @@ cases:
       [SYNTHETIC NOTE] Chemotherapy-related nausea. Continue home sertraline. Add ondansetron
       4 mg IV q8h PRN nausea.
     expected: {medication: ondansetron, dose: 4 mg, route: intravenous, frequency: every 8 hours as needed}
+
+  - id: note-11
+    tags: [synthetic, abbreviations]
+    input: |
+      [SYNTHETIC NOTE] Acute otitis media, no penicillin allergy. Start amoxicillin 500 mg PO TID x 7 days.
+    expected: {medication: amoxicillin, dose: 500 mg, route: oral, frequency: three times daily}
+
+  - id: note-12
+    tags: [synthetic, distractor]
+    input: |
+      [SYNTHETIC NOTE] Sodium 129 on hydrochlorothiazide. Stop HCTZ. Start amlodipine 5 mg PO daily.
+    expected: {medication: amlodipine, dose: 5 mg, route: oral, frequency: once daily}
+
+  - id: note-13
+    tags: [synthetic, dose-change]
+    input: |
+      [SYNTHETIC NOTE] AKI improving, euvolemic. Reduce furosemide from 40 mg to 20 mg PO daily.
+    expected: {medication: furosemide, dose: 20 mg, route: oral, frequency: once daily}
+
+  - id: note-14
+    tags: [synthetic, intramuscular]
+    input: |
+      [SYNTHETIC NOTE] B12 deficiency with macrocytosis. Give cyanocobalamin 1000 mcg IM once monthly.
+    expected: {medication: cyanocobalamin, dose: 1000 mcg, route: intramuscular, frequency: once monthly}
+
+  - id: note-15
+    tags: [synthetic, prn]
+    input: |
+      [SYNTHETIC NOTE] Stable angina. Nitroglycerin 0.4 mg SL q5min PRN chest pain, max 3 doses.
+    expected: {medication: nitroglycerin, dose: 0.4 mg, route: sublingual, frequency: every 5 minutes as needed}
+
+  - id: note-16
+    tags: [synthetic, weekly]
+    input: |
+      [SYNTHETIC NOTE] Osteoporosis, T-score -2.8. Start risedronate 35 mg PO once weekly.
+    expected: {medication: risedronate, dose: 35 mg, route: oral, frequency: once weekly}
+
+  - id: note-17
+    tags: [synthetic, weekly, titration]
+    input: |
+      [SYNTHETIC NOTE] Obesity with T2DM. Start semaglutide 0.25 mg subcut once weekly for 4 weeks, then
+      increase to 0.5 mg.
+    expected: {medication: semaglutide, dose: 0.25 mg, route: subcutaneous, frequency: once weekly}
+
+  - id: note-18
+    tags: [synthetic, abbreviations]
+    input: |
+      [SYNTHETIC NOTE] Uncomplicated cellulitis of left shin. Start cephalexin 500 mg PO QID.
+    expected: {medication: cephalexin, dose: 500 mg, route: oral, frequency: four times daily}
+
+  - id: note-19
+    tags: [synthetic, inhaled]
+    input: |
+      [SYNTHETIC NOTE] Persistent asthma, symptoms 4 nights a week. Start fluticasone inhaler 2 puffs inhaled BID.
+    expected: {medication: fluticasone, dose: 2 puffs, route: inhaled, frequency: twice daily}
+
+  - id: note-20
+    tags: [synthetic, brand-name]
+    input: |
+      [SYNTHETIC NOTE] New non-valvular atrial fibrillation, CHA2DS2-VASc 3. Start Eliquis 5 mg PO BID.
+    expected: {medication: apixaban, dose: 5 mg, route: oral, frequency: twice daily}
+
+  - id: note-21
+    tags: [synthetic, brand-name]
+    input: |
+      [SYNTHETIC NOTE] Moderate depression, PHQ-9 of 15. Begin Zoloft 50 mg PO daily.
+    expected: {medication: sertraline, dose: 50 mg, route: oral, frequency: once daily}
+
+  - id: note-22
+    tags: [synthetic, brand-name]
+    input: |
+      [SYNTHETIC NOTE] T2DM, eGFR 70, A1c 7.9% on metformin. Add Januvia 100 mg PO daily.
+    expected: {medication: sitagliptin, dose: 100 mg, route: oral, frequency: once daily}
+
+  - id: note-23
+    tags: [synthetic, inpatient, distractor]
+    input: |
+      [SYNTHETIC NOTE] MRSA bacteremia suspected. Continue cefepime. Start vancomycin 1 g IV q12h; trough before
+      4th dose.
+    expected: {medication: vancomycin, dose: 1 g, route: intravenous, frequency: every 12 hours}
+
+  - id: note-24
+    tags: [synthetic, distractor]
+    input: |
+      [SYNTHETIC NOTE] Hold metformin for tomorrow's contrast CT. Start pantoprazole 40 mg PO daily before
+      breakfast for GERD.
+    expected: {medication: pantoprazole, dose: 40 mg, route: oral, frequency: once daily}
+
+  - id: note-25
+    tags: [synthetic, distractor]
+    input: |
+      [SYNTHETIC NOTE] LDL 162. Patient declined statin therapy. Start ezetimibe 10 mg PO daily instead.
+    expected: {medication: ezetimibe, dose: 10 mg, route: oral, frequency: once daily}
+
+  - id: note-26
+    tags: [synthetic, units]
+    input: |
+      [SYNTHETIC NOTE] Hypothyroidism, TSH still 6.8. Change levothyroxine to 0.125 mg PO daily.
+    expected: {medication: levothyroxine, dose: 0.125 mg, route: oral, frequency: once daily}
+
+  - id: note-27
+    tags: [synthetic, prn, inpatient]
+    input: |
+      [SYNTHETIC NOTE] Post-op severe pain. Fentanyl 25 mcg IV q2h PRN severe pain; hold for RR < 12.
+    expected: {medication: fentanyl, dose: 25 mcg, route: intravenous, frequency: every 2 hours as needed}
+
+  - id: note-28
+    tags: [synthetic, single-dose, intramuscular]
+    input: |
+      [SYNTHETIC NOTE] Uncomplicated gonococcal urethritis. Give ceftriaxone 500 mg IM once.
+    expected: {medication: ceftriaxone, dose: 500 mg, route: intramuscular, frequency: once}
+
+  - id: note-29
+    tags: [synthetic, inpatient]
+    input: |
+      [SYNTHETIC NOTE] Intra-abdominal infection. Start metronidazole 500 mg IV q8h.
+    expected: {medication: metronidazole, dose: 500 mg, route: intravenous, frequency: every 8 hours}
+
+  - id: note-30
+    tags: [synthetic, abbreviations]
+    input: |
+      [SYNTHETIC NOTE] Resistant hypertension, K 4.1. Start spironolactone 25 mg PO every other day.
+    expected: {medication: spironolactone, dose: 25 mg, route: oral, frequency: every 2 days}
+
+  - id: note-31
+    tags: [synthetic, abbreviations]
+    input: |
+      [SYNTHETIC NOTE] Chronic insomnia, CBT-I in progress. Start trazodone 50 mg PO qHS.
+    expected: {medication: trazodone, dose: 50 mg, route: oral, frequency: at bedtime}
+
+  - id: note-32
+    tags: [synthetic, abbreviations]
+    input: |
+      [SYNTHETIC NOTE] Early Lyme disease, erythema migrans. Start doxycycline 100 mg p.o. b.i.d. x 10 days.
+    expected: {medication: doxycycline, dose: 100 mg, route: oral, frequency: twice daily}
+
+  - id: note-33
+    tags: [synthetic, abbreviations]
+    input: |
+      [SYNTHETIC NOTE] Acute proximal DVT, weight 80 kg. Start enoxaparin 80 mg SC Q12H.
+    expected: {medication: enoxaparin, dose: 80 mg, route: subcutaneous, frequency: every 12 hours}
+
+  - id: note-34
+    tags: [synthetic, biologic]
+    input: |
+      [SYNTHETIC NOTE] Postmenopausal osteoporosis, CrCl 28. Start denosumab 60 mg subcut every 6 months.
+    expected: {medication: denosumab, dose: 60 mg, route: subcutaneous, frequency: every 6 months}
+
+  - id: note-35
+    tags: [synthetic, distractor]
+    input: |
+      [SYNTHETIC NOTE] ACE-inhibitor cough. Discontinue lisinopril. Start losartan 50 mg PO daily.
+    expected: {medication: losartan, dose: 50 mg, route: oral, frequency: once daily}
+
+  - id: note-36
+    tags: [synthetic, formatting]
+    input: |
+      [SYNTHETIC NOTE] bp 150s. start lisinopril 5mg po qd, recheck bmp 2 wks
+    expected: {medication: lisinopril, dose: 5 mg, route: oral, frequency: once daily}
+
+  - id: note-37
+    tags: [synthetic, inpatient]
+    input: |
+      [SYNTHETIC NOTE] Candidemia, not on azoles. Start fluconazole 400 mg IV daily.
+    expected: {medication: fluconazole, dose: 400 mg, route: intravenous, frequency: once daily}
+
+  - id: vi-01
+    tags: [synthetic, vietnamese]
+    input: |
+      [GHI CHÚ GIẢ LẬP] Nữ 45 tuổi, tăng huyết áp độ 1. Bắt đầu amlodipin 5 mg uống mỗi ngày 1 lần.
+    expected: {medication: amlodipine, dose: 5 mg, route: oral, frequency: once daily}
+
+  - id: vi-02
+    tags: [synthetic, vietnamese, inpatient]
+    input: |
+      [GHI CHÚ GIẢ LẬP] Viêm phổi cộng đồng. Bắt đầu ceftriaxon 2 g tiêm tĩnh mạch mỗi 24 giờ. Chờ kết quả cấy máu.
+    expected: {medication: ceftriaxone, dose: 2 g, route: intravenous, frequency: every 24 hours}
+
+  - id: vi-03
+    tags: [synthetic, vietnamese, distractor]
+    input: |
+      [GHI CHÚ GIẢ LẬP] Đái tháo đường type 2. Tiếp tục metformin. Thêm gliclazid MR 30 mg uống 1 lần/ngày vào
+      buổi sáng.
+    expected: {medication: gliclazide, dose: 30 mg, route: oral, frequency: once daily}
+
+  - id: vi-04
+    tags: [synthetic, vietnamese, prn]
+    input: |
+      [GHI CHÚ GIẢ LẬP] Đau nhiều sau mổ. Morphin 2 mg tiêm tĩnh mạch mỗi 4 giờ khi cần.
+    expected: {medication: morphine, dose: 2 mg, route: intravenous, frequency: every 4 hours as needed}
+
+  - id: vi-05
+    tags: [synthetic, vietnamese, insulin]
+    input: |
+      [GHI CHÚ GIẢ LẬP] Đường huyết đói cao. Bắt đầu insulin glargine 12 đơn vị tiêm dưới da trước khi ngủ.
+    expected: {medication: insulin glargine, dose: 12 units, route: subcutaneous, frequency: at bedtime}
+
+  - id: vi-06
+    tags: [synthetic, vietnamese, distractor]
+    input: |
+      [GHI CHÚ GIẢ LẬP] Rung nhĩ mới phát hiện. Ngưng aspirin. Bắt đầu rivaroxaban 20 mg uống 1 lần/ngày vào bữa
+      tối.
+    expected: {medication: rivaroxaban, dose: 20 mg, route: oral, frequency: once daily}
+
+  - id: vi-07
+    tags: [synthetic, vietnamese, dose-change]
+    input: |
+      [GHI CHÚ GIẢ LẬP] Tăng lipid máu chưa đạt mục tiêu. Tăng liều atorvastatin từ 10 mg lên 20 mg, uống trước
+      khi ngủ.
+    expected: {medication: atorvastatin, dose: 20 mg, route: oral, frequency: at bedtime}
+
+  - id: vi-08
+    tags: [synthetic, vietnamese, weekly]
+    input: |
+      [GHI CHÚ GIẢ LẬP] Loãng xương sau mãn kinh. Bắt đầu alendronat 70 mg uống mỗi tuần 1 lần.
+    expected: {medication: alendronate, dose: 70 mg, route: oral, frequency: once weekly}
+
+  - id: vi-09
+    tags: [synthetic, vietnamese]
+    input: |
+      [GHI CHÚ GIẢ LẬP] Viêm phế quản do vi khuẩn. Azithromycin 500 mg uống 1 lần/ngày trong 3 ngày.
+    expected: {medication: azithromycin, dose: 500 mg, route: oral, frequency: once daily}
+
+  - id: vi-10
+    tags: [synthetic, vietnamese, prn, distractor]
+    input: |
+      [GHI CHÚ GIẢ LẬP] Buồn nôn do hoá trị. Tiếp tục dexamethason. Ondansetron 8 mg uống mỗi 8 giờ khi cần.
+    expected: {medication: ondansetron, dose: 8 mg, route: oral, frequency: every 8 hours as needed}
