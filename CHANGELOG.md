@@ -6,6 +6,12 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `docs/what-an-eval-can-and-cannot-tell-you.md`: what a static eval measures and what it
+  misses, using the three approaches in OpenAI's "How we measure alignment" and the
+  3 December result as the example.
+
 ## [0.2.0] - 2026-12-03
 
 ### Added

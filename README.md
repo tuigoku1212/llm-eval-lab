@@ -29,6 +29,10 @@ inside the dose), not wrong drugs. Outputs were byte-identical across two runs. 
 remain the hardest slice. Method, per-tag breakdown, caveats and raw rows:
 [`results/2026-12-03-open-models-cpu`](results/2026-12-03-open-models-cpu/).
 
+A score like this answers a narrow question. [What an eval can and cannot tell
+you](docs/what-an-eval-can-and-cannot-tell-you.md) sets out what a static eval misses: cases
+nobody wrote, inputs that announce they are a test, and the distance to real traffic.
+
 ## Why eval-driven development
 
 Prompts, model choices and decoding settings are code: they change behaviour, they regress
@@ -429,6 +433,7 @@ project. It is a format-extraction benchmark, not clinical guidance.
 - [ ] Async providers and streaming
 - [ ] Judge cost in the leaderboard; pairwise judging with position swapping
 - [ ] Multi-turn and tool-use tasks
+- [ ] Cases imported from logged traffic (JSONL), to replay real inputs before a model switch
 - [ ] Message Batches API for large, cheaper runs
 - [ ] HTML report
 
