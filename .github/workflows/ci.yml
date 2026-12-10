@@ -7,8 +7,10 @@ on:
 permissions:
   contents: read
 
+# Commits on main each keep their own run: two pushes seconds apart can start in either order,
+# and GitHub then cancels the newer one. Elsewhere, a new push cancels the run before it.
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.ref == 'refs/heads/main' && github.run_id || github.ref }}
   cancel-in-progress: true
 
 jobs:
