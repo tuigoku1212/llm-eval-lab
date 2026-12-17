@@ -51,6 +51,7 @@ def test_run_and_report(tmp_path: Path) -> None:
     result = runner.invoke(app, ["run", "configs/demo.yaml", "-o", str(out), "--no-cache", "-q"])
     assert result.exit_code == 0, result.output
     assert "| 1 | `fake-large` |" in result.output
+    assert "| Cost per solved case |" in result.output
     assert "Report:" in result.output
     (run_dir,) = out.iterdir()
     assert (run_dir / "report.md").is_file()

@@ -6,11 +6,18 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-17
+
 ### Added
 
 - `docs/what-an-eval-can-and-cannot-tell-you.md`: what a static eval measures and what it
   misses, using the three approaches in OpenAI's "How we measure alignment" and the
   3 December result as the example.
+- *Cost per solved case* next to *Est. cost* in the leaderboard (`report.md` and the console)
+  and as `cost_per_solved_usd` in `summary.json` (leaderboard, `per_task` and `per_tag`
+  entries): estimated cost divided by the cases that passed their scorer's `pass_threshold`.
+  The cell reads `none solved` when nothing passed, `n/a` without a price and `free` at a zero
+  price; the JSON value is `null` in the first two cases and `0.0` in the last.
 
 ## [0.2.0] - 2026-12-03
 
@@ -56,6 +63,7 @@ All notable changes to this project are documented here. The format follows
 - Example task packs: `clinical-extraction-synthetic` (synthetic notes only) and
   `reasoning-mini`.
 
-[Unreleased]: https://github.com/tuigoku1212/llm-eval-lab/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/tuigoku1212/llm-eval-lab/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/tuigoku1212/llm-eval-lab/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/tuigoku1212/llm-eval-lab/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/tuigoku1212/llm-eval-lab/releases/tag/v0.1.0

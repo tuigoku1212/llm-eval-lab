@@ -48,11 +48,23 @@ def percentile(values: Sequence[float], q: float) -> float | None:
     return ordered[low] + (ordered[high] - ordered[low]) * (rank - low)
 
 
+def cost_per_solved(cost_usd: float | None, solved: int) -> float | None:
+    """Estimated cost of all calls divided by the cases that passed.
+
+    ``None`` when no case passed (the cost bought nothing, so there is no rate to report) or
+    when the cost is unknown (no price for the model). A zero price gives ``0.0``.
+    """
+    if solved == 0 or cost_usd is None:
+        return None
+    return cost_usd / solved
+
+
 def aggregate(rows: Sequence[ResultRow]) -> dict[str, Any]:
     n = len(rows)
     passed = sum(r.passed for r in rows)
     latencies = [r.latency_s for r in rows if r.error is None]
     costs = [r.cost_usd for r in rows if r.cost_usd is not None]
+    cost = sum(costs) if costs else None
     return {
         "n": n,
         "passed": passed,
@@ -62,7 +74,8 @@ def aggregate(rows: Sequence[ResultRow]) -> dict[str, Any]:
         "p95_latency_s": percentile(latencies, 95),
         "input_tokens": sum(r.input_tokens for r in rows),
         "output_tokens": sum(r.output_tokens for r in rows),
-        "cost_usd": sum(costs) if costs else None,
+        "cost_usd": cost,
+        "cost_per_solved_usd": cost_per_solved(cost, passed),
         "refusals": sum(r.refusal for r in rows),
         "fallbacks": sum(r.fallback_ran for r in rows),
         "errors": sum(r.error is not None for r in rows),
@@ -215,6 +228,21 @@ def _usd(value: float | None) -> str:
     return f"${value:.4f}"
 
 
+def _cost_per_solved(entry: dict[str, Any]) -> str:
+    """Leaderboard cell: a dollar figure only when one is meaningful.
+
+    Below a cent, two significant digits are kept, so cheap models stay comparable instead of
+    all reading ``<$0.0001``.
+    """
+    value = entry["cost_per_solved_usd"]
+    if value is None:
+        return "none solved" if not entry["passed"] else "n/a"
+    if value == 0:
+        return "free"
+    decimals = max(4, 1 - math.floor(math.log10(value)))
+    return f"${value:.{decimals}f}"
+
+
 def _plural(count: int, word: str) -> str:
     return f"{count} {word}{'' if count == 1 else 's'}"
 
@@ -253,6 +281,7 @@ def render_leaderboard(summary: dict[str, Any]) -> str:
             _secs(e["p95_latency_s"]),
             f"{e['input_tokens']:,} / {e['output_tokens']:,}",
             _usd(e["cost_usd"]),
+            _cost_per_solved(e),
             _flags(e),
         )
         for e in summary["leaderboard"]
@@ -266,9 +295,10 @@ def render_leaderboard(summary: dict[str, Any]) -> str:
         "p95 latency",
         "Tokens in / out",
         "Est. cost",
+        "Cost per solved case",
         "Flags",
     ]
-    return md_table(headers, rows, "rlrrrrrrl")
+    return md_table(headers, rows, "rlrrrrrrrl")
 
 
 def render_per_task(summary: dict[str, Any]) -> str:
@@ -364,6 +394,11 @@ def render_markdown(
         "",
         "Ranked by pass rate, then mean score, then cost. Latency percentiles exclude errored "
         "calls; cached rows report the latency of the original call.",
+        "",
+        "*Cost per solved case* is the estimated cost of all of a model's calls divided by the "
+        "cases that passed. It reads *none solved* when no case passed, *n/a* when the model "
+        "has no price, and *free* at a zero price (a local model, say), where the real cost is "
+        "hardware and time, not tokens.",
         "",
         "## Per-task breakdown",
         "",

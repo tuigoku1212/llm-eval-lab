@@ -12,9 +12,12 @@ from llm_eval_lab.errors import ConfigError, ProviderError
 from llm_eval_lab.providers import AnthropicProvider, Provider, build_provider
 from llm_eval_lab.providers.base import Completion, Request
 from llm_eval_lab.report import (
+    aggregate,
+    cost_per_solved,
     load_run,
     md_table,
     percentile,
+    render_leaderboard,
     render_markdown,
     summarize,
     tag_breakdown,
@@ -44,6 +47,69 @@ def test_percentile_interpolates() -> None:
 def test_md_table_escapes_pipes_and_newlines() -> None:
     table = md_table(["a", "b"], [("x|y", "line1\nline2")], "lr")
     assert table.splitlines() == ["| a | b |", "|---|--:|", "| x\\|y | line1 line2 |"]
+
+
+def test_cost_per_solved_needs_a_price_and_a_solved_case() -> None:
+    assert cost_per_solved(0.12, 4) == pytest.approx(0.03)
+    assert cost_per_solved(0.12, 0) is None  # money spent, nothing solved: no rate
+    assert cost_per_solved(None, 4) is None  # no price for the model
+    assert cost_per_solved(0.0, 4) == 0.0  # zero price, e.g. a local model
+    assert cost_per_solved(0.0, 0) is None
+
+
+def _scored_row(case_id: str, passed: bool, cost_usd: float | None) -> ResultRow:
+    return ResultRow(
+        run_id="r",
+        model="m",
+        provider="fake",
+        model_id="m",
+        variant="default",
+        task="t",
+        case_id=case_id,
+        prompt="p",
+        scorer="exact",
+        score=float(passed),
+        passed=passed,
+        cost_usd=cost_usd,
+    )
+
+
+def _leaderboard_cells(table: str) -> dict[str, str]:
+    header, _, row = table.splitlines()
+
+    def split(line: str) -> list[str]:
+        return [cell.strip() for cell in line.strip("|").split("|")]
+
+    return dict(zip(split(header), split(row), strict=True))
+
+
+@pytest.mark.parametrize(
+    ("costs", "passes", "value", "cell"),
+    [
+        pytest.param([0.01, 0.01, 0.01], [True, True, False], 0.015, "$0.0150", id="priced"),
+        pytest.param([4e-5, 4e-5, 4e-5], [True, True, False], 6e-5, "$0.000060", id="sub-cent"),
+        pytest.param([0.02, 0.02], [False, False], None, "none solved", id="none-solved"),
+        pytest.param([None, None], [True, False], None, "n/a", id="no-price"),
+        pytest.param([0.0, 0.0], [True, False], 0.0, "free", id="free"),
+        pytest.param([0.0, 0.0], [False, False], None, "none solved", id="free-none-solved"),
+        pytest.param([None, None], [False, False], None, "none solved", id="no-price-none-solved"),
+    ],
+)
+def test_leaderboard_cost_per_solved_case(
+    costs: list[float | None], passes: list[bool], value: float | None, cell: str
+) -> None:
+    rows = [
+        _scored_row(f"c{i}", passed, cost)
+        for i, (cost, passed) in enumerate(zip(costs, passes, strict=True))
+    ]
+    entry = {"rank": 1, "name": "m", **aggregate(rows)}
+    assert entry["cost_per_solved_usd"] == (value if value is None else pytest.approx(value))
+
+    cells = _leaderboard_cells(render_leaderboard({"leaderboard": [entry]}))
+    assert cells["Cost per solved case"] == cell
+    # The existing cost column keeps its meaning: the total, whatever was solved.
+    priced = [c for c in costs if c is not None]
+    assert cells["Est. cost"] == (f"${sum(priced):.4f}" if priced else "n/a")
 
 
 # ---------------------------------------------------------------------------- request building
@@ -196,6 +262,8 @@ def test_demo_run_end_to_end(demo_run) -> None:
     assert [e["rank"] for e in board] == [1, 2, 3]
     assert board[0]["pass_rate"] >= board[1]["pass_rate"] >= board[2]["pass_rate"]
     assert all(e["cost_usd"] > 0 for e in board)
+    for e in board:
+        assert e["cost_per_solved_usd"] == pytest.approx(e["cost_usd"] / e["passed"])
     assert all(e["p95_latency_s"] >= e["p50_latency_s"] for e in board)
     assert summary["totals"]["refusals"] >= 1
     assert summary["totals"]["fallbacks"] >= 1
@@ -205,6 +273,7 @@ def test_demo_run_end_to_end(demo_run) -> None:
     for heading in (
         "# Eval report: demo",
         "## Leaderboard",
+        "| Cost per solved case |",
         "## Per-task breakdown",
         "## Per-tag breakdown",
         "## Refusals and fallbacks",
@@ -274,6 +343,37 @@ def test_report_multi_variant_names_and_no_failures() -> None:
     assert "No failures." in text
     assert "## Refusals and fallbacks" not in text
     assert "n/a" in text  # unpriced model
+
+
+def test_report_cost_per_solved_for_free_and_unpriced_models() -> None:
+    config = _config(
+        [{"provider": "fake", "model": "local"}, {"provider": "fake", "model": "mystery"}],
+        pricing={"local": {"input": 0, "output": 0}},
+    )
+    rows = Evaluator(config, [TASK], use_cache=False).run("rid")
+    meta = RunMeta(
+        run_id="rid",
+        name="t",
+        created_at="2026-01-01T00:00:00+00:00",
+        models=config.models,
+        prompts=config.prompts,
+        tasks=[TaskInfo(name="math", cases=3, path="x")],
+        pricing={},
+        use_cache=False,
+        concurrency=1,
+    )
+    summary = summarize(meta, rows)
+    board = {e["name"]: e for e in summary["leaderboard"]}
+    assert board["local"]["passed"] == board["mystery"]["passed"] == 3
+    # Zero price is a known cost of $0; a missing price is unknown. JSON keeps them apart.
+    assert (board["local"]["cost_usd"], board["local"]["cost_per_solved_usd"]) == (0.0, 0.0)
+    assert (board["mystery"]["cost_usd"], board["mystery"]["cost_per_solved_usd"]) == (None, None)
+    assert summary["per_task"]["math"][0]["cost_per_solved_usd"] is not None
+
+    text = render_markdown(meta, rows, summary)
+    assert "| $0.0000 | free | - |" in text
+    assert "| n/a | n/a | - |" in text
+    assert "*free* at a zero price" in text
 
 
 def test_load_run_rejects_non_run_dir(tmp_path: Path) -> None:

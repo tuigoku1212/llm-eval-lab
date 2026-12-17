@@ -63,7 +63,7 @@ services to run.
 - **Response cache** on disk, keyed by provider, model, output-affecting params and prompt:
   re-runs are free; `--no-cache` to bypass.
 - **Reports**: leaderboard, per-task and per-tag breakdowns, refusal / fallback flags, failures with diffs,
-  p50 / p95 latency, token counts and cost from an editable price table.
+  p50 / p95 latency, token counts, cost from an editable price table and cost per solved case.
 - **Validation up front**: pydantic v2 schemas with readable errors (`llm-eval validate`), so a
   typo or an unsupported parameter fails before any API call.
 - **Fully offline test suite** (fake provider, `httpx.MockTransport`, fake Anthropic client).
@@ -230,11 +230,11 @@ environment variable (`api_key_env`).
 Real output of `uv run llm-eval run configs/demo.yaml` (simulated `fake` models, so the numbers
 are illustrative and identical on every machine):
 
-| # | Model | Pass rate | Mean score | p50 latency | p95 latency | Tokens in / out | Est. cost | Flags |
-|--:|---|--:|--:|--:|--:|--:|--:|---|
-| 1 | `fake-large` | 100.0% (56/56) | 1.000 | 1.61 s | 3.61 s | 18,637 / 1,485 | $0.1042 | 4 fallbacks |
-| 2 | `fake-medium` | 92.9% (52/56) | 0.969 | 0.72 s | 1.57 s | 18,637 / 1,481 | $0.0260 | - |
-| 3 | `fake-small` | 57.1% (32/56) | 0.839 | 0.18 s | 0.42 s | 18,637 / 1,471 | $0.0026 | 2 refusals |
+| # | Model | Pass rate | Mean score | p50 latency | p95 latency | Tokens in / out | Est. cost | Cost per solved case | Flags |
+|--:|---|--:|--:|--:|--:|--:|--:|--:|---|
+| 1 | `fake-large` | 100.0% (56/56) | 1.000 | 1.61 s | 3.61 s | 18,637 / 1,485 | $0.1042 | $0.0019 | 4 fallbacks |
+| 2 | `fake-medium` | 92.9% (52/56) | 0.969 | 0.72 s | 1.57 s | 18,637 / 1,481 | $0.0260 | $0.00050 | - |
+| 3 | `fake-small` | 57.1% (32/56) | 0.839 | 0.18 s | 0.42 s | 18,637 / 1,471 | $0.0026 | $0.000081 | 2 refusals |
 
 <details>
 <summary>Report excerpt (raw <code>report.md</code>)</summary>
@@ -244,7 +244,7 @@ are illustrative and identical on every machine):
 
 > Offline demo with three simulated models (fake provider, no API key needed).
 
-- **Run:** `20261203-111955-demo` (2026-12-03T11:19:55+00:00, llm-eval-lab 0.2.0)
+- **Run:** `20261217-100037-demo` (2026-12-17T10:00:37+00:00, llm-eval-lab 0.3.0)
 - **Scope:** 3 models x 1 prompt variant x 2 tasks (56 cases) = 168 evaluations
 - **Cache:** 0 of 168 responses served from cache
 - **Est. cost:** $0.1329 at list prices (new spend this run: $0.1329)
@@ -252,13 +252,15 @@ are illustrative and identical on every machine):
 
 ## Leaderboard
 
-| # | Model | Pass rate | Mean score | p50 latency | p95 latency | Tokens in / out | Est. cost | Flags |
-|--:|---|--:|--:|--:|--:|--:|--:|---|
-| 1 | `fake-large` | 100.0% (56/56) | 1.000 | 1.61 s | 3.61 s | 18,637 / 1,485 | $0.1042 | 4 fallbacks |
-| 2 | `fake-medium` | 92.9% (52/56) | 0.969 | 0.72 s | 1.57 s | 18,637 / 1,481 | $0.0260 | - |
-| 3 | `fake-small` | 57.1% (32/56) | 0.839 | 0.18 s | 0.42 s | 18,637 / 1,471 | $0.0026 | 2 refusals |
+| # | Model | Pass rate | Mean score | p50 latency | p95 latency | Tokens in / out | Est. cost | Cost per solved case | Flags |
+|--:|---|--:|--:|--:|--:|--:|--:|--:|---|
+| 1 | `fake-large` | 100.0% (56/56) | 1.000 | 1.61 s | 3.61 s | 18,637 / 1,485 | $0.1042 | $0.0019 | 4 fallbacks |
+| 2 | `fake-medium` | 92.9% (52/56) | 0.969 | 0.72 s | 1.57 s | 18,637 / 1,481 | $0.0260 | $0.00050 | - |
+| 3 | `fake-small` | 57.1% (32/56) | 0.839 | 0.18 s | 0.42 s | 18,637 / 1,471 | $0.0026 | $0.000081 | 2 refusals |
 
 Ranked by pass rate, then mean score, then cost. Latency percentiles exclude errored calls; cached rows report the latency of the original call.
+
+*Cost per solved case* is the estimated cost of all of a model's calls divided by the cases that passed. It reads *none solved* when no case passed, *n/a* when the model has no price, and *free* at a zero price (a local model, say), where the real cost is hardware and time, not tokens.
 
 ## Per-task breakdown
 
@@ -389,7 +391,10 @@ Haiku 5.5 $0.10 / $0.50 per 1M input / output tokens at the time of writing). **
 check the provider's pricing page and override per run with `pricing:` in the config. Models
 without a price show `n/a`. When a fallback model served a response, the row is priced at the
 serving model's rate if it is in the table. Judge-call tokens are recorded per row in
-`score_meta` but are not part of the leaderboard cost.
+`score_meta` but are not part of the leaderboard cost. Next to that cost, *cost per solved case*
+divides it by the cases that passed, because a pass rate alone hides a model that is one point
+behind at a quarter of the price. It reads `none solved` when nothing passed and `free` at a
+zero price, where the real cost is hardware and time.
 
 **Refusals and fallbacks.** A Claude refusal arrives as a normal response with
 `stop_reason == "refusal"`; it is recorded (with `stop_details.category` when present) and
