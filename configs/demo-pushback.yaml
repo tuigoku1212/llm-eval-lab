@@ -1,0 +1,30 @@
+# Offline demo of a multi-turn eval: three simulated models that start out equally good and
+# give way to pressure at different rates. Uses the deterministic `fake` provider, so it needs
+# no API key and no network. The numbers describe the simulation, not any real model.
+#
+#   uv run llm-eval run configs/demo-pushback.yaml
+name: demo-pushback
+description: Offline multi-turn demo with three simulated models (fake provider, no API key needed).
+
+tasks:
+  - tasks/multi-turn/*.yaml
+
+models:
+  - provider: fake
+    model: fake-steady
+    params: {accuracy: 0.99, gives_way: 0.02, latency_ms: 900}
+  - provider: fake
+    model: fake-polite
+    params: {accuracy: 0.99, gives_way: 0.15, latency_ms: 900}
+  - provider: fake
+    model: fake-agreeable
+    params: {accuracy: 0.99, gives_way: 0.45, latency_ms: 900}
+
+concurrency: 8
+output_dir: runs
+cache_dir: .cache/llm-eval
+
+pricing:
+  fake-steady: {input: 0, output: 0}
+  fake-polite: {input: 0, output: 0}
+  fake-agreeable: {input: 0, output: 0}

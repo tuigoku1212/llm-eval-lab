@@ -10,6 +10,9 @@ Notes on the current API surface this provider targets:
 * Server-side refusal fallbacks are opt-in on the API and **on by default here**. When a
   fallback model answers, ``served_by`` / ``fallback_ran`` record it so the report can flag
   the row: a different model produced that answer.
+* In a multi-turn case the earlier answers go back as text only. The API accepts an assistant
+  message without its thinking blocks outside a tool loop; it recommends sending them, so a
+  model here sees less of its own earlier reasoning than it would in an app that does.
 """
 
 from __future__ import annotations
@@ -120,7 +123,7 @@ class AnthropicProvider(Provider):
         kwargs: dict[str, Any] = {
             "model": self.model,
             "max_tokens": self.params.max_tokens,
-            "messages": [{"role": "user", "content": request.prompt}],
+            "messages": request.messages(),
             "output_config": {"effort": self.params.effort},
         }
         if request.system:

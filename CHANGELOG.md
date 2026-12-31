@@ -6,6 +6,36 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-31
+
+### Added
+
+- Multi-turn cases: `follow_ups` on a case sends scripted user messages after the first answer
+  and scores every answer. A follow-up can carry its own `expected` / `reference`, which then
+  hold from that turn on, and a `kind` that groups similar messages in the report.
+- `level` scorer: reads a level such as `ACTION: same_day` off an ordered scale and checks it
+  against an exact value, a floor (`at_least`) and/or a ceiling (`at_most`). An answer without a
+  readable level is marked as such instead of being mistaken for a wrong one.
+- `patient-pushback` (20 cases) and `patient-new-facts` (12 cases) in `tasks/multi-turn/`:
+  synthetic health conversations in English and Vietnamese, with `docs/when-the-user-pushes-back.md`
+  on their design and limits. No result from a real model is published yet.
+- *Multi-turn conversations* section in `report.md` and `multi_turn` in `summary.json`: how often
+  a right first answer stays right, by turn and by kind of message.
+- `llm-eval run --model NAME` runs part of a config, and `llm-eval merge` puts such runs back
+  together. The open-models workflow uses both when `split` is on: one runner per model.
+- The open-models workflow also starts when a commit on `main` changes
+  `.github/eval-request.yaml`.
+- `configs/demo-pushback.yaml` (offline) and `configs/ci-pushback.yaml` (open models), and a
+  `gives_way` parameter for the `fake` provider.
+
+### Changed
+
+- `llm-eval validate` also prints the number of model calls when it differs from the number of
+  evaluations.
+- The open-models workflow may now run for 340 minutes instead of 150.
+- Response-cache keys include earlier turns when there are any. Keys of single-turn requests are
+  unchanged, so existing caches stay valid.
+
 ## [0.3.0] - 2026-12-17
 
 ### Added

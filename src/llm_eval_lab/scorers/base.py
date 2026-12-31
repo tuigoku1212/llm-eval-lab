@@ -63,6 +63,10 @@ class Scorer(ABC):
     def check_case(self, case: Case) -> None:  # noqa: B027 - optional hook
         """Validate that a case is scorable by this scorer; raise ``ValueError`` if not."""
 
+    def fake_hints(self) -> dict[str, Any]:
+        """Extra hints the offline ``fake`` provider needs to answer in this scorer's format."""
+        return {}
+
     @abstractmethod
     def score(self, output: str, case: Case, ctx: ScorerContext | None = None) -> ScoreResult:
         """Score one model output against one case."""

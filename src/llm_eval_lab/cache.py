@@ -1,7 +1,7 @@
 """On-disk response cache so re-running an unchanged eval costs nothing.
 
 Entries are keyed by a SHA-256 of (provider, model, output-affecting params, system
-prompt, user prompt) and stored one JSON file per response under
+prompt, user prompt, earlier turns if any) and stored one JSON file per response under
 ``<cache_dir>/<key[:2]>/<key>.json``. Writes are atomic (temp file + rename), so concurrent
 workers and interrupted runs never leave a half-written entry behind. Errors are never
 cached; refusals are (they are real responses).
@@ -39,6 +39,8 @@ class ResponseCache:
             "system": request.system,
             "prompt": request.prompt,
         }
+        if request.history:  # only when present, so single-turn keys stay as they were
+            payload["history"] = [[turn.user, turn.assistant] for turn in request.history]
         if extra:
             payload["extra"] = extra
         blob = json.dumps(payload, sort_keys=True, ensure_ascii=False, separators=(",", ":"))

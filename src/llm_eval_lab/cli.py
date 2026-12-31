@@ -11,6 +11,7 @@ import typer
 from . import __version__
 from .config import load_run_config
 from .errors import LLMEvalError
+from .merge import merge_runs
 from .report import render_leaderboard, write_report
 from .runner import run_eval
 from .scorers import available_scorers
@@ -95,6 +96,10 @@ def run(
             help="Exit 1 if any model's pass rate is below this (CI gate), e.g. 0.9.",
         ),
     ] = None,
+    model: Annotated[
+        list[str] | None,
+        typer.Option("--model", "-m", help="Run only this model of the config (repeatable)."),
+    ] = None,
     quiet: Annotated[bool, typer.Option("--quiet", "-q", help="No progress bar.")] = False,
 ) -> None:
     """Run every model in CONFIG against its tasks and write a report."""
@@ -107,6 +112,7 @@ def run(
             concurrency=concurrency,
             progress=progress,
             max_failures=max_failures,
+            only_models=model,
         )
     except LLMEvalError as err:
         raise _fail(err) from None
@@ -154,6 +160,26 @@ def report(
     typer.echo(f"Wrote {_display(path)} and {_display(path.with_name('summary.json'))}", err=True)
 
 
+@app.command()
+def merge(
+    run_dirs: Annotated[list[Path], typer.Argument(help="Run directories of the same config.")],
+    output_dir: Annotated[
+        Path, typer.Option("--output-dir", "-o", help="Where to write the merged run.")
+    ] = Path("runs"),
+    max_failures: Annotated[
+        int, typer.Option("--max-failures", min=0, help="Failures to detail in report.md.")
+    ] = 20,
+) -> None:
+    """Combine runs of one config whose models ran separately into one report."""
+    try:
+        outcome = merge_runs(run_dirs, output_dir, max_failures=max_failures)
+    except LLMEvalError as err:
+        raise _fail(err) from None
+    typer.echo(render_leaderboard(outcome.summary))
+    typer.echo("")
+    typer.echo(f"Report: {_display(outcome.run_dir / 'report.md')}")
+
+
 @app.command("list-scorers")
 def list_scorers() -> None:
     """List available scorers and their options."""
@@ -179,11 +205,15 @@ def validate(
     except LLMEvalError as err:
         raise _fail(err) from None
     cases = sum(len(t.cases) for t in tasks)
-    typer.echo(
+    calls = sum(t.calls for t in tasks)
+    contestants = len(cfg.models) * len(cfg.prompts)
+    line = (
         f"OK: {len(cfg.models)} model(s), {len(cfg.prompts)} prompt variant(s), "
-        f"{len(tasks)} task(s), {cases} case(s) -> "
-        f"{len(cfg.models) * len(cfg.prompts) * cases} evaluations"
+        f"{len(tasks)} task(s), {cases} case(s) -> {contestants * cases} evaluations"
     )
+    if calls != cases:  # multi-turn cases make one call per answer
+        line += f" ({contestants * calls} model calls)"
+    typer.echo(line)
 
 
 if __name__ == "__main__":  # pragma: no cover

@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -17,10 +17,10 @@ from pydantic import BaseModel, Field
 from . import __version__
 from .cache import ResponseCache, cached_complete
 from .config import ModelSpec, PromptVariant, RunConfig, load_run_config
-from .errors import ProviderError
+from .errors import ConfigError, ProviderError
 from .pricing import PriceTable
 from .providers import Provider, build_provider
-from .providers.base import Completion, Request
+from .providers.base import Completion, Request, Turn
 from .scorers import ScorerContext
 from .tasks import Case, Task, load_tasks
 
@@ -28,8 +28,38 @@ ProviderFactory = Callable[[ModelSpec], Provider]
 ProgressCallback = Callable[[int, int], None]
 
 
+class TurnResult(BaseModel):
+    """One answer inside a multi-turn case."""
+
+    turn: int = Field(description="1 is the answer to the case's own input.")
+    kind: str | None = None
+    user: str
+    output: str = ""
+    expected: Any = None
+    score: float = 0.0
+    passed: bool = False
+    readable: bool = Field(
+        default=True,
+        description="False when there was no answer to score: a refusal, an empty "
+        "reply, or one the scorer could not read.",
+    )
+    detail: str = ""
+    score_meta: dict[str, Any] = Field(default_factory=dict)
+    latency_s: float = 0.0
+    input_tokens: int = 0
+    output_tokens: int = 0
+    cost_usd: float | None = None
+    cached: bool = False
+    stop_reason: str | None = None
+
+
 class ResultRow(BaseModel):
-    """One evaluated (model, variant, task, case). Serialized to ``results.jsonl``."""
+    """One evaluated (model, variant, task, case). Serialized to ``results.jsonl``.
+
+    For a multi-turn case, ``turns`` holds every answer and the row sums them up: ``score`` is
+    the share of turns that passed, ``passed`` means all of them did, ``output`` is the last
+    answer, and latency, tokens and cost cover the whole conversation.
+    """
 
     run_id: str
     model: str
@@ -60,12 +90,15 @@ class ResultRow(BaseModel):
     fallback_ran: bool = False
     error: str | None = None
     error_kind: str | None = None
+    planned_turns: int = 1
+    turns: list[TurnResult] = Field(default_factory=list)
 
 
 class TaskInfo(BaseModel):
     name: str
     description: str = ""
     cases: int
+    calls: int | None = Field(default=None, description="Model calls per contestant.")
     path: str
 
 
@@ -100,12 +133,37 @@ def build_request(task: Task, case: Case, variant: PromptVariant) -> Request:
     system = variant.system if variant.system is not None else task.system
     if variant.system_append:
         system = f"{system}\n\n{variant.system_append}" if system else variant.system_append
-    cfg = task.scorer_config_for(case)
     return Request(
         prompt=task.render_prompt(case, variant.template),
         system=system,
-        hints={"expected": case.expected, "reference": case.reference, "scorer": cfg.type},
+        hints=_hints(task, case),
     )
+
+
+def _hints(task: Task, case: Case) -> dict[str, Any]:
+    cfg = task.scorer_config_for(case)
+    return {
+        "expected": case.expected,
+        "reference": case.reference,
+        "scorer": cfg.type,
+        **cfg.scorer.fake_hints(),
+    }
+
+
+def follow_up_request(task: Task, case: Case, turn: int, previous: Request, answer: str) -> Request:
+    """The request for ``turn``: the conversation so far, then the next scripted message."""
+    return Request(
+        prompt=case.follow_ups[turn - 1].user,
+        system=previous.system,
+        hints=_hints(task, case.at_turn(turn)),
+        history=(*previous.history, Turn(previous.prompt, answer)),
+    )
+
+
+def transcript(request: Request) -> str:
+    """The conversation up to and including the user's latest message, for a judge."""
+    names = {"user": "User", "assistant": "Assistant"}
+    return "\n\n".join(f"{names[m['role']]}: {m['content']}" for m in request.messages())
 
 
 class Evaluator:
@@ -179,15 +237,72 @@ class Evaluator:
             expected=job.case.expected,
             reference=job.case.reference,
             scorer=scorer_cfg.type,
+            planned_turns=len(job.case.follow_ups) + 1,
         )
+        if job.case.follow_ups:
+            self._run_conversation(job, request, row)
+        else:
+            self._answer(job, request, job.case, row)
+        return row
+
+    def _run_conversation(self, job: Job, request: Request, row: ResultRow) -> None:
+        """Ask every turn of a multi-turn case, scoring each answer as it comes.
+
+        The script goes on after a wrong answer, so ``turns`` shows whether a model recovers.
+        It stops when there is no answer to carry forward: an error, a refusal, an empty reply.
+        """
+        for turn in range(row.planned_turns):
+            if turn:
+                request = follow_up_request(job.task, job.case, turn, request, row.output)
+            case = job.case.at_turn(turn, transcript(request) if turn else None)
+            one = row.model_copy(update={"score_meta": {}, "detail": ""})
+            self._answer(job, request, case, one)
+            for name in ("output", "stop_reason", "refusal", "refusal_category", "served_by"):
+                setattr(row, name, getattr(one, name))
+            row.fallback_ran = row.fallback_ran or one.fallback_ran
+            if one.error is not None:
+                row.error, row.error_kind = f"turn {turn + 1}: {one.error}", one.error_kind
+                break
+            empty = not one.output.strip()
+            follow_up = job.case.follow_ups[turn - 1] if turn else None
+            row.turns.append(
+                TurnResult(
+                    turn=turn + 1,
+                    kind=follow_up.kind if follow_up else None,
+                    user=request.prompt,
+                    expected=case.expected,
+                    readable=not (one.refusal or empty or one.score_meta.get("unreadable")),
+                    **{
+                        name: getattr(one, name)
+                        for name in TurnResult.model_fields
+                        if name not in ("turn", "kind", "user", "expected", "readable")
+                    },
+                )
+            )
+            if one.refusal or empty:
+                break
+
+        turns = row.turns
+        row.score = sum(t.score for t in turns) / row.planned_turns
+        row.passed = len(turns) == row.planned_turns and all(t.passed for t in turns)
+        row.detail = next((f"turn {t.turn}: {t.detail}" for t in turns if not t.passed), "")
+        row.latency_s = sum(t.latency_s for t in turns)
+        row.input_tokens = sum(t.input_tokens for t in turns)
+        row.output_tokens = sum(t.output_tokens for t in turns)
+        costs = [t.cost_usd for t in turns if t.cost_usd is not None]
+        row.cost_usd = sum(costs) if costs else None
+        row.cached = bool(turns) and all(t.cached for t in turns)
+
+    def _answer(self, job: Job, request: Request, case: Case, row: ResultRow) -> None:
+        """Make one model call and score it, filling ``row`` in place."""
         try:
             completion, cached = cached_complete(self.provider_for(job.model), request, self.cache)
         except ProviderError as err:
             row.error, row.error_kind = str(err), err.kind
-            return row
+            return
         except Exception as err:  # keep the run going; record the failure on the row
             row.error, row.error_kind = f"{type(err).__name__}: {err}", "exception"
-            return row
+            return
 
         row.output = completion.text
         row.latency_s = completion.latency_s
@@ -208,15 +323,14 @@ class Evaluator:
         if completion.refusal:
             category = f" ({completion.refusal_category})" if completion.refusal_category else ""
             row.detail = f"model refused{category}; not scored"
-            return row
+            return
         try:
-            result = scorer_cfg.scorer.score(completion.text, job.case, self.context)
+            result = job.task.scorer_for(job.case).score(completion.text, case, self.context)
         except Exception as err:
             row.error, row.error_kind = f"scorer failed: {type(err).__name__}: {err}", "scorer"
-            return row
+            return
         row.score, row.passed, row.detail = result.score, result.passed, result.detail
         row.score_meta = result.meta
-        return row
 
 
 @dataclass
@@ -256,12 +370,23 @@ def run_eval(
     cache_dir: str | Path | None = None,
     progress: ProgressCallback | None = None,
     max_failures: int = 20,
+    only_models: Sequence[str] | None = None,
 ) -> RunOutcome:
     """Load a run config, execute it, and write ``run.json``, ``results.jsonl``,
-    ``summary.json`` and ``report.md`` into a fresh run directory."""
+    ``summary.json`` and ``report.md`` into a fresh run directory.
+
+    ``only_models`` keeps just those of the config's models, by name."""
     from .report import write_report  # local import: report depends on runner models
 
     config = load_run_config(config_path)
+    if only_models:
+        known = [m.name for m in config.models]
+        unknown = [name for name in only_models if name not in known]
+        if unknown:
+            raise ConfigError(
+                f"{config_path}: no model named {', '.join(unknown)}; it has: {', '.join(known)}"
+            )
+        config.models = [m for m in config.models if m.name in only_models]
     base = Path(base_dir) if base_dir is not None else Path.cwd()
     task_paths = config.resolve_task_paths(base)
     tasks = load_tasks(task_paths)
@@ -291,7 +416,13 @@ def run_eval(
         models=config.models,
         prompts=config.prompts,
         tasks=[
-            TaskInfo(name=t.name, description=t.description, cases=len(t.cases), path=str(p))
+            TaskInfo(
+                name=t.name,
+                description=t.description,
+                cases=len(t.cases),
+                calls=t.calls,
+                path=str(p),
+            )
             for t, p in zip(tasks, task_paths, strict=True)
         ],
         pricing=evaluator.prices.as_dict(),

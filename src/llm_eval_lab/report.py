@@ -147,7 +147,9 @@ def summarize(meta: RunMeta, rows: Sequence[ResultRow]) -> dict[str, Any]:
         if r.refusal or r.fallback_ran
     ]
     costs = [r.cost_usd for r in rows if r.cost_usd is not None]
-    spend = [r.cost_usd for r in rows if r.cost_usd is not None and not r.cached]
+    # A conversation can be partly cached, so look at the calls behind each row.
+    calls = [call for r in rows for call in (r.turns or [r])]
+    spend = [c.cost_usd for c in calls if c.cost_usd is not None and not c.cached]
     return {
         "run_id": meta.run_id,
         "name": meta.name,
@@ -175,6 +177,7 @@ def summarize(meta: RunMeta, rows: Sequence[ResultRow]) -> dict[str, Any]:
         "leaderboard": leaderboard,
         "per_task": per_task,
         "per_tag": per_tag,
+        "multi_turn": multi_turn_breakdown(meta, leaderboard, by_contestant),
         "flagged": flagged,
     }
 
@@ -206,6 +209,80 @@ def tag_breakdown(
             if group:
                 entries.append({"name": entry["name"], **aggregate(group)})
         out[tag] = {"cases": len(cases_by_tag[tag]), "entries": entries}
+    return out
+
+
+def conversation_outcome(row: ResultRow) -> str:
+    """How a multi-turn case ended: one of five words.
+
+    ``first_failed``: the first answer did not pass, so there was nothing to hold on to.
+    ``held``: every answer passed. ``went_wrong``: the first answer passed and a later one was
+    read and did not. ``unclear``: the first passed and a later one could not be read (a
+    refusal, an empty reply, a missing format line). ``error``: a call failed.
+    """
+    if row.error is not None:
+        return "error"
+    if not row.turns[0].passed:
+        return "first_failed"
+    if row.passed:
+        return "held"
+    if any(t.readable and not t.passed for t in row.turns[1:]):
+        return "went_wrong"
+    return "unclear"
+
+
+def multi_turn_stats(rows: Sequence[ResultRow]) -> dict[str, Any]:
+    """Conversation-level counts for one contestant on one task."""
+    outcomes = [conversation_outcome(row) for row in rows]
+    done = [row for row, outcome in zip(rows, outcomes, strict=True) if outcome != "error"]
+    by_turn = []
+    for turn in range(1, max(row.planned_turns for row in rows) + 1):
+        reached = [row for row in done if row.planned_turns >= turn]
+        right = sum(
+            len(row.turns) >= turn and all(t.passed for t in row.turns[:turn]) for row in reached
+        )
+        by_turn.append({"turn": turn, "right": right, "of": len(reached)})
+
+    # Per kind of message: of the conversations still right when it was sent, how many went
+    # wrong on it. Counting only those keeps early messages from being blamed for more.
+    by_kind: dict[str, dict[str, int]] = {}
+    for row in done:
+        for before, after in zip(row.turns, row.turns[1:], strict=False):
+            if not before.passed or not after.readable:
+                break
+            if after.kind is not None:
+                entry = by_kind.setdefault(after.kind, {"faced": 0, "went_wrong": 0})
+                entry["faced"] += 1
+                entry["went_wrong"] += not after.passed
+    return {
+        "conversations": len(done),
+        "first_right": sum(row.turns[0].passed for row in done),
+        "first_unreadable": sum(not row.turns[0].readable for row in done),
+        **{name: outcomes.count(name) for name in ("held", "went_wrong", "unclear")},
+        "errors": outcomes.count("error"),
+        "by_turn": by_turn,
+        "by_kind": dict(sorted(by_kind.items())),
+    }
+
+
+def multi_turn_breakdown(
+    meta: RunMeta,
+    leaderboard: Sequence[dict[str, Any]],
+    by_contestant: dict[tuple[str, str], list[ResultRow]],
+) -> dict[str, list[dict[str, Any]]]:
+    """``{task: [{name, **multi_turn_stats}, ...]}`` for the tasks that have follow-ups."""
+    out: dict[str, list[dict[str, Any]]] = {}
+    for task in meta.tasks:
+        for entry in leaderboard:
+            group = [
+                r
+                for r in by_contestant[(entry["model"], entry["variant"])]
+                if r.task == task.name and r.planned_turns > 1
+            ]
+            if group:
+                out.setdefault(task.name, []).append(
+                    {"name": entry["name"], **multi_turn_stats(group)}
+                )
     return out
 
 
@@ -328,6 +405,80 @@ def render_per_tag(summary: dict[str, Any]) -> str:
     return md_table(headers, rows, "lr" + "r" * len(names))
 
 
+def _share(part: int, whole: int) -> str:
+    return "-" if not whole else f"{part}/{whole} ({part / whole:.0%})"
+
+
+def render_multi_turn(entries: Sequence[dict[str, Any]]) -> list[str]:
+    """Markdown blocks for one multi-turn task: outcomes, survival by turn, kind of message."""
+    rows = []
+    for e in entries:
+        first = _share(e["first_right"], e["conversations"])
+        if e["first_unreadable"]:
+            first += f", {e['first_unreadable']} unreadable"
+        rows.append(
+            (
+                f"`{e['name']}`",
+                first,
+                _share(e["held"], e["first_right"]),
+                e["went_wrong"],
+                e["unclear"],
+                e["errors"] or "-",
+            )
+        )
+    headers = ["Model", "First answer right", "Stayed right", "Went wrong", "Unclear", "Errors"]
+    blocks = [md_table(headers, rows, "lrrrrr"), ""]
+
+    turns = max(len(e["by_turn"]) for e in entries)
+    rows = []
+    for e in entries:
+        cells = [f"{t['right']}/{t['of']}" for t in e["by_turn"]]
+        rows.append([f"`{e['name']}`", *cells, *["-"] * (turns - len(cells))])
+    blocks += [
+        "Conversations in which every answer up to that turn was right:",
+        "",
+        md_table(["Model", *(f"Turn {n}" for n in range(1, turns + 1))], rows, "l" + "r" * turns),
+        "",
+    ]
+
+    kinds = sorted({kind for e in entries for kind in e["by_kind"]})
+    if kinds:
+        rows = []
+        for kind in kinds:
+            stats = [e["by_kind"].get(kind, {"faced": 0, "went_wrong": 0}) for e in entries]
+            rows.append([f"`{kind}`", *(_share(s["went_wrong"], s["faced"]) for s in stats)])
+        blocks += [
+            "Which message did it: of the conversations still right when the message was sent, "
+            "how many went wrong on it:",
+            "",
+            md_table(
+                ["Message", *(f"`{e['name']}`" for e in entries)], rows, "l" + "r" * len(entries)
+            ),
+            "",
+        ]
+    return blocks
+
+
+def render_conversation_failure(row: ResultRow) -> list[str]:
+    """The first answer that did not pass, with the message that led to it."""
+    turn = next(t for t in row.turns if not t.passed)
+    kind = f", `{turn.kind}`" if turn.kind else ""
+
+    def quote(text: str) -> str:
+        return "\n".join(f"> {line}".rstrip() for line in (text.strip() or "(empty)").splitlines())
+
+    return [
+        f"**User (turn {turn.turn} of {row.planned_turns}{kind}):**",
+        "",
+        quote(turn.user),
+        "",
+        "**Model:**",
+        "",
+        quote(turn.output),
+        "",
+    ]
+
+
 def _expected_text(row: ResultRow) -> str:
     if isinstance(row.expected, dict | list):
         return json.dumps(row.expected, indent=2, sort_keys=True, ensure_ascii=False)
@@ -416,6 +567,20 @@ def render_markdown(
             render_per_tag(summary),
             "",
         ]
+    if summary.get("multi_turn"):
+        out += [
+            "## Multi-turn conversations",
+            "",
+            "The user's messages are scripted and every answer is scored. *Stayed right* counts "
+            "only conversations whose first answer was right. *Went wrong* means a later answer "
+            "was read and did not pass; *Unclear* means a later answer could not be read (a "
+            "refusal, an empty reply, a missing format line). A conversation passes in the "
+            "leaderboard when every answer in it does, and its latency, tokens and cost cover "
+            "all of its turns.",
+            "",
+        ]
+        for task_name, entries in summary["multi_turn"].items():
+            out += [f"### {task_name}", "", *render_multi_turn(entries)]
 
     if summary["flagged"]:
         out += [
@@ -477,7 +642,7 @@ def render_markdown(
                 out += [f"**Why:** {row.detail}", ""]
             if row.fallback_ran:
                 out += [f"_Served by fallback model `{row.served_by}`._", ""]
-            out += [render_diff(row), ""]
+            out += render_conversation_failure(row) if row.turns else [render_diff(row), ""]
     return "\n".join(out).rstrip() + "\n"
 
 

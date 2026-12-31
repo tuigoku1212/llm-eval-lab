@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from . import json_fields, llm_judge, text  # noqa: F401 - imported for registration side effects
+from . import json_fields, level, llm_judge, text  # noqa: F401 - imported for registration side effects
 from .base import (
     Scorer,
     ScorerContext,

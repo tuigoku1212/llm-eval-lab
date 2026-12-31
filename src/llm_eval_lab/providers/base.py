@@ -1,4 +1,8 @@
-"""Provider interface: one synchronous ``complete`` call per (system, prompt) pair."""
+"""Provider interface: one synchronous ``complete`` call per request.
+
+A request is a system prompt, the earlier turns of the conversation (if any) and the user's
+latest message.
+"""
 
 from __future__ import annotations
 
@@ -21,8 +25,19 @@ class ProviderParams(BaseModel):
 
 
 @dataclass(frozen=True)
+class Turn:
+    """One finished exchange: what the user said and the text the model answered."""
+
+    user: str
+    assistant: str
+
+
+@dataclass(frozen=True)
 class Request:
-    """A single prompt sent to a model.
+    """A single prompt sent to a model, after zero or more earlier turns.
+
+    ``history`` replays earlier turns as plain text, the same way for every provider: what
+    the model said, not the hidden reasoning some APIs can take back.
 
     ``hints`` carries out-of-band information (expected answer, scorer type, request role).
     Real providers ignore it and it is never sent over the wire or used in the cache key;
@@ -32,6 +47,20 @@ class Request:
     prompt: str
     system: str | None = None
     hints: Mapping[str, Any] = field(default_factory=dict)
+    history: tuple[Turn, ...] = ()
+
+    def messages(self) -> list[dict[str, str]]:
+        """The conversation as alternating user / assistant messages, ending with the user."""
+        messages: list[dict[str, str]] = []
+        for turn in self.history:
+            messages.append({"role": "user", "content": turn.user})
+            messages.append({"role": "assistant", "content": turn.assistant})
+        messages.append({"role": "user", "content": self.prompt})
+        return messages
+
+    def full_text(self) -> str:
+        """Everything the model reads, joined: used only to estimate token counts."""
+        return (self.system or "") + "".join(m["content"] for m in self.messages())
 
 
 @dataclass

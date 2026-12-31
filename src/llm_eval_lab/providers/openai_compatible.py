@@ -96,7 +96,7 @@ class OpenAICompatibleProvider(Provider):
         messages: list[dict[str, str]] = []
         if request.system:
             messages.append({"role": "system", "content": request.system})
-        messages.append({"role": "user", "content": request.prompt})
+        messages.extend(request.messages())
         body: dict[str, Any] = {"model": self.model, "messages": messages, "stream": False}
         for key in ("temperature", "top_p", "max_tokens", "seed"):
             value = getattr(self.params, key)
@@ -145,10 +145,9 @@ class OpenAICompatibleProvider(Provider):
         text = message.get("content") or ""
         refusal_text = message.get("refusal")
         usage = data.get("usage") or {}
-        prompt_text = (request.system or "") + request.prompt
         return Completion(
             text="" if refusal_text else text,
-            input_tokens=int(usage.get("prompt_tokens") or estimate_tokens(prompt_text)),
+            input_tokens=int(usage.get("prompt_tokens") or estimate_tokens(request.full_text())),
             output_tokens=int(usage.get("completion_tokens") or estimate_tokens(text)),
             latency_s=latency,
             stop_reason="refusal" if refusal_text else choice.get("finish_reason"),

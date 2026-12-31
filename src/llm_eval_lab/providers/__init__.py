@@ -8,7 +8,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from .anthropic_provider import AnthropicProvider
-from .base import Completion, Provider, ProviderParams, Request
+from .base import Completion, Provider, ProviderParams, Request, Turn
 from .fake import FakeProvider
 from .openai_compatible import OpenAICompatibleProvider
 
@@ -44,6 +44,7 @@ __all__ = [
     "Provider",
     "ProviderParams",
     "Request",
+    "Turn",
     "build_provider",
     "get_provider_class",
 ]

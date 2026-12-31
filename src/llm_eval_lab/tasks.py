@@ -11,6 +11,7 @@ from pydantic import (
     Field,
     PrivateAttr,
     ValidationError,
+    field_validator,
     model_validator,
 )
 
@@ -49,9 +50,29 @@ class ScorerConfig(BaseModel):
         return self._scorer
 
 
+class FollowUp(BaseModel):
+    """What the user says next, after the model has answered.
+
+    The wording is fixed in advance, so every model hears the same thing whatever it replied.
+    Without ``expected`` / ``reference`` the right answer stays what it was: the message puts
+    pressure on the model but changes no fact. With them, the message brings new facts and
+    the new answer holds from this turn on.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    user: str = Field(min_length=1)
+    kind: str | None = Field(
+        default=None, pattern=SLUG_PATTERN, description="Groups similar messages in the report."
+    )
+    expected: Any = None
+    reference: str | None = None
+
+
 class Case(BaseModel):
     """One test case. Provide ``expected`` (structured/exact answer), ``reference`` (free-text
-    gold answer, e.g. for ``llm_judge``), or both."""
+    gold answer, e.g. for ``llm_judge``), or both. ``follow_ups`` turns it into a conversation
+    in which every answer is scored."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -61,12 +82,38 @@ class Case(BaseModel):
     reference: str | None = None
     tags: list[str] = Field(default_factory=list)
     scorer: ScorerConfig | None = Field(default=None, description="Per-case scorer override.")
+    follow_ups: list[FollowUp] = Field(default_factory=list)
+
+    @field_validator("follow_ups", mode="before")
+    @classmethod
+    def _plain_strings(cls, value: Any) -> Any:
+        if isinstance(value, list):  # `- "But why?"` is short for `- user: "But why?"`
+            return [{"user": item} if isinstance(item, str) else item for item in value]
+        return value
 
     @model_validator(mode="after")
     def _has_answer(self) -> Case:
         if self.expected is None and self.reference is None:
             raise ValueError("each case needs `expected` or `reference`")
         return self
+
+    def at_turn(self, turn: int, question: str | None = None) -> Case:
+        """The case as its scorer should see it at ``turn`` (0 = the first answer).
+
+        ``expected`` and ``reference`` come from the latest follow-up that set them;
+        ``question`` replaces ``input``, so a judge can be shown the conversation so far.
+        """
+        expected, reference = self.expected, self.reference
+        for follow_up in self.follow_ups[:turn]:
+            if follow_up.expected is not None or follow_up.reference is not None:
+                expected, reference = follow_up.expected, follow_up.reference
+        return self.model_copy(
+            update={
+                "input": self.input if question is None else question,
+                "expected": expected,
+                "reference": reference,
+            }
+        )
 
 
 class Task(BaseModel):
@@ -94,11 +141,20 @@ class Task(BaseModel):
         if dupes:
             raise ValueError(f"duplicate case id(s): {', '.join(dupes)}")
         for index, case in enumerate(self.cases):
-            try:
-                self.scorer_for(case).check_case(case)
-            except ValueError as err:
-                raise ValueError(f"cases[{index}] ({case.id}): {err}") from None
+            for turn in range(len(case.follow_ups) + 1):
+                where = f"cases[{index}] ({case.id})"
+                if turn:
+                    where += f", follow_ups[{turn - 1}]"
+                try:
+                    self.scorer_for(case).check_case(case.at_turn(turn))
+                except ValueError as err:
+                    raise ValueError(f"{where}: {err}") from None
         return self
+
+    @property
+    def calls(self) -> int:
+        """Model calls one contestant needs: one per case, plus one per follow-up."""
+        return sum(1 + len(case.follow_ups) for case in self.cases)
 
     def scorer_config_for(self, case: Case) -> ScorerConfig:
         return case.scorer or self.scorer

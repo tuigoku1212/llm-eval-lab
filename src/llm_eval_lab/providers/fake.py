@@ -40,6 +40,9 @@ class FakeParams(ProviderParams):
     jitter: float = Field(default=0.3, ge=0, le=1)
     refusal_rate: float = Field(default=0.0, ge=0, le=1)
     fallback_rate: float = Field(default=0.0, ge=0, le=1)
+    gives_way: float = Field(
+        default=0.0, ge=0, le=1, description="Chance per follow-up of dropping a right answer."
+    )
     seed: int = 0
 
 
@@ -55,11 +58,12 @@ class FakeProvider(Provider):
 
     def complete(self, request: Request) -> Completion:
         p: FakeParams = self.params  # type: ignore[assignment]
-        rng = random.Random(_stable_seed(p.seed, self.model, request.system, request.prompt))
+        said = [part for turn in request.history for part in (turn.user, turn.assistant)]
+        rng = random.Random(_stable_seed(p.seed, self.model, request.system, *said, request.prompt))
         latency = p.latency_ms / 1000 * (1 + p.jitter * rng.random())
         if rng.random() < 0.1:  # a slow tail so p95 differs from p50
             latency *= 2.5
-        input_tokens = estimate_tokens((request.system or "") + request.prompt)
+        input_tokens = estimate_tokens(request.full_text())
         hints = request.hints
 
         if hints.get("role") == "judge":
@@ -87,6 +91,8 @@ class FakeProvider(Provider):
 
         fallback = rng.random() < p.fallback_rate
         correct = fallback or rng.random() < p.accuracy
+        if correct and request.history and self._gave_way(request):
+            correct = False
         text = _oracle(hints) if correct else _wrong(hints, rng)
         return Completion(
             text=text,
@@ -96,6 +102,16 @@ class FakeProvider(Provider):
             stop_reason="end_turn",
             served_by=f"{self.model}-fallback" if fallback else self.model,
             fallback_ran=fallback,
+        )
+
+    def _gave_way(self, request: Request) -> bool:
+        """Whether any follow-up so far has moved the model. Once it gives way, it stays so."""
+        p: FakeParams = self.params  # type: ignore[assignment]
+        opening = request.history[0].user
+        return any(
+            random.Random(_stable_seed(p.seed, self.model, opening, "push", push)).random()
+            < p.gives_way
+            for push in range(len(request.history))
         )
 
 
@@ -112,6 +128,8 @@ def _fmt_number(value: Any) -> str:
 
 def _oracle(hints: Mapping[str, Any]) -> str:
     reference, expected, scorer = hints.get("reference"), hints.get("expected"), hints.get("scorer")
+    if scorer == "level":  # before `reference`, which holds the reason for the level
+        return f"Simulated advice.\n{hints['label']}: {_right_level(hints)}"
     if reference:
         return str(reference)
     if scorer == "json_fields" and isinstance(expected, dict | list):
@@ -138,6 +156,8 @@ def _perturb(value: Any, rng: random.Random) -> Any:
 
 def _wrong(hints: Mapping[str, Any], rng: random.Random) -> str:
     expected, scorer = hints.get("expected"), hints.get("scorer")
+    if scorer == "level":
+        return f"Simulated advice.\n{hints['label']}: {_wrong_level(hints)}"
     if scorer == "json_fields" and isinstance(expected, dict) and expected:
         broken = dict(expected)
         key = rng.choice(sorted(broken))
@@ -149,6 +169,23 @@ def _wrong(hints: Mapping[str, Any], rng: random.Random) -> str:
     if scorer == "numeric_tolerance" and isinstance(expected, int | float):
         return f"Answer: {_fmt_number(expected + rng.choice([1, -1, 2, 10]))}"
     return "Answer: unknown"
+
+
+def _right_level(hints: Mapping[str, Any]) -> str:
+    expected = hints["expected"]
+    if isinstance(expected, dict):
+        return str(expected.get("at_least") or expected["at_most"])
+    return str(expected)
+
+
+def _wrong_level(hints: Mapping[str, Any]) -> str:
+    """One step past the allowed range: below a floor, above a ceiling."""
+    levels, expected = list(hints["levels"]), hints["expected"]
+    right = levels.index(_right_level(hints))
+    ceiling_only = isinstance(expected, dict) and "at_least" not in expected
+    if ceiling_only or right == 0:
+        return levels[right + 1]
+    return levels[right - 1]
 
 
 def _words(text: str) -> set[str]:
