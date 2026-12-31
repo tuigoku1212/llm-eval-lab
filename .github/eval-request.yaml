@@ -1,0 +1,5 @@
+# Changing this file on main starts the "Eval (open models on the runner)" workflow with the
+# settings below, so the history of this file is the list of runs asked for this way.
+config: configs/ci-pushback.yaml
+split: true
+reason: First run of patient-pushback and patient-new-facts on real models.
