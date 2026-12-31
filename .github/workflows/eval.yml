@@ -1,6 +1,13 @@
 # Runs an eval against small open-weight models served by Ollama on the runner itself:
 # no API key, no secret, no cost beyond Actions minutes. Model weights are pulled onto the
 # ephemeral runner, never into the repository.
+#
+# By default every model runs on one machine, one after the other, so their latencies can be
+# compared. With `split`, each model gets its own runner and the runs are merged at the end:
+# much sooner for a long config, but then compare scores, not latencies.
+#
+# Start it by hand, or commit a change to .github/eval-request.yaml on main: the commit then
+# records which run was asked for and why.
 name: Eval (open models on the runner)
 
 on:
@@ -9,6 +16,13 @@ on:
       config:
         description: Run config (its localhost:11434 models are pulled first)
         default: configs/ci-open-models.yaml
+      split:
+        description: One runner per model (sooner, but latencies are not comparable)
+        type: boolean
+        default: false
+  push:
+    branches: [main]
+    paths: [.github/eval-request.yaml]
 
 permissions:
   contents: read
@@ -18,16 +32,65 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  eval:
+  plan:
     runs-on: ubuntu-latest
-    timeout-minutes: 150
+    timeout-minutes: 10
+    outputs:
+      config: ${{ steps.plan.outputs.config }}
+      split: ${{ steps.plan.outputs.split }}
+      groups: ${{ steps.plan.outputs.groups }}
+    env:
+      EVENT: ${{ github.event_name }}
+      CONFIG: ${{ inputs.config }}
+      SPLIT: ${{ inputs.split }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: astral-sh/setup-uv@v10.4.1
+        with:
+          enable-cache: true
+
+      - name: Install dependencies
+        run: uv sync --locked
+
+      - name: Check the config and share out its models
+        id: plan
+        run: |
+          uv run python -c '
+          import json, os, yaml
+          from llm_eval_lab.config import load_run_config
+          config, split = os.environ["CONFIG"], os.environ["SPLIT"] == "true"
+          if os.environ["EVENT"] == "push":
+              request = yaml.safe_load(open(".github/eval-request.yaml"))
+              config, split = request["config"], request.get("split") is True
+          names = [m.name for m in load_run_config(config).models]
+          groups = [[n] for n in names] if split else [names]
+          print("config=" + config)
+          print("split=" + str(split).lower())
+          print("groups=" + json.dumps([
+              {"id": i, "label": ", ".join(g), "models": json.dumps(g)} for i, g in enumerate(groups)
+          ]))
+          ' > plan.txt
+          cat plan.txt | tee -a "$GITHUB_OUTPUT"
+          uv run llm-eval validate "$(sed -n 's/^config=//p' plan.txt)"
+
+  eval:
+    name: ${{ matrix.group.label }}
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    strategy:
+      fail-fast: false
+      matrix:
+        group: ${{ fromJSON(needs.plan.outputs.groups) }}
     services:
       ollama:
         image: ollama/ollama:latest
         ports:
           - 11434:11434
     env:
-      CONFIG: ${{ inputs.config }}
+      CONFIG: ${{ needs.plan.outputs.config }}
+      MODELS: ${{ matrix.group.models }}
     steps:
       - uses: actions/checkout@v7
 
@@ -41,28 +104,63 @@ jobs:
       - name: Pull models
         run: |
           curl -fsS http://localhost:11434/api/version; echo
-          models=$(uv run python -c '
-          import os, yaml
-          cfg = yaml.safe_load(open(os.environ["CONFIG"]))
-          for m in cfg["models"]:
-              if "11434" in str(m.get("params", {}).get("base_url", "")):
-                  print(m["model"])
-          ')
-          for m in $models; do
+          uv run python -c '
+          import json, os
+          from llm_eval_lab.config import load_run_config
+          wanted = json.loads(os.environ["MODELS"])
+          for m in load_run_config(os.environ["CONFIG"]).models:
+              if m.name in wanted and "11434" in str(m.params.get("base_url", "")):
+                  print(m.model)
+          ' > models.txt
+          while read -r m; do
             echo "::group::pull $m"
             curl -fsS http://localhost:11434/api/pull -d "{\"model\": \"$m\", \"stream\": false}"
             echo; echo "::endgroup::"
-          done
+          done < models.txt
           curl -fsS http://localhost:11434/api/tags \
             | jq -r '.models[] | [.name, .details.parameter_size, .details.quantization_level, .digest[0:12]] | @tsv'
 
       - name: Run eval
-        run: uv run llm-eval run "$CONFIG"
+        run: |
+          args=()
+          while read -r name; do args+=(--model "$name"); done < <(jq -r '.[]' <<< "$MODELS")
+          uv run llm-eval run "$CONFIG" --quiet "${args[@]}"
 
       - name: Upload run
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: eval-run
+          name: ${{ needs.plan.outputs.split == 'true' && format('eval-part-{0}', matrix.group.id) || 'eval-run' }}
           path: runs/
           if-no-files-found: ignore
+
+  merge:
+    if: needs.plan.outputs.split == 'true'
+    needs: [plan, eval]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: astral-sh/setup-uv@v10.4.1
+        with:
+          enable-cache: true
+
+      - name: Install dependencies
+        run: uv sync --locked
+
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: eval-part-*
+          path: parts
+
+      - name: Merge the runs
+        run: |
+          uv run llm-eval merge parts/*/*/ --output-dir runs
+          cat runs/*/report.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload run
+        uses: actions/upload-artifact@v7
+        with:
+          name: eval-run
+          path: runs/

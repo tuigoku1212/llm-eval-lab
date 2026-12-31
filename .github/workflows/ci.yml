@@ -42,5 +42,7 @@ jobs:
       - name: Tests
         run: uv run pytest
 
-      - name: Demo run (offline, no API key)
-        run: uv run llm-eval run configs/demo.yaml --quiet
+      - name: Demo runs (offline, no API key)
+        run: |
+          uv run llm-eval run configs/demo.yaml --quiet
+          uv run llm-eval run configs/demo-pushback.yaml --quiet
